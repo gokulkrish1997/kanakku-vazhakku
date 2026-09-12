@@ -688,7 +688,10 @@ input[type="date"], input[type="month"] { color-scheme: dark; }
   .scroll { padding: 18px 34px 24px 20px; }   /* room on the right for the section dots */
   .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 20px; align-items: start; }
   .section-head:first-child { margin-top: 0; }
+  /* the auto margin pushes the ACTIONS to the right — but applied to every
+     one of them it pushed each past the last and left a gap between them */
   .topbar-act { margin-left: auto; }
+  .topbar-act ~ .topbar-act { margin-left: 0; }
   /* three bands filling the screen: header, the two columns, the action.
      The middle band takes whatever height is left and centres itself, so the
      space above and below it is always equal. */
@@ -945,3 +948,15 @@ body.wiz-on { overflow: hidden; }
 .rv-adv-move em.good { font-style: normal; color: var(--income); }
 .rv-adv-why { display: block; color: var(--text-dim); font-size: 12.5px; line-height: 1.45;
   overflow-wrap: anywhere; }
+
+/* numbered instructions inside a modal — roomier than a plain list, because
+   these are steps somebody follows with another tab open */
+.steps { margin: 0 0 4px; padding-left: 20px; }
+.steps li { margin-bottom: 11px; line-height: 1.55; font-size: 14px; }
+.steps li b { color: var(--text); }
+.steps li em { color: var(--warn); font-style: normal; }
+.steps code {
+  display: inline-block; background: var(--raise); color: var(--accent-ink);
+  padding: 2px 6px; border-radius: 5px; font-family: var(--fig); font-size: 12.5px;
+  overflow-wrap: anywhere;
+}

@@ -1917,7 +1917,7 @@ wirePicker($('#accountPicker'), $('#expAccount'));
 wirePicker($('#methodPicker'), $('#expMethod'));
 
 /* ---------------- note autocomplete ----------------
-   Shops repeat. Once "Ponarasu" has been typed, typing "pon" should be
+   Shops repeat. Once a shop name has been typed, its first few letters should be
    enough — and the entry it came from usually knows the category and the
    account too, so offer those with it rather than making him pick again. */
 function noteIndex() {
@@ -3463,7 +3463,11 @@ function renderDriveBox() {
         'inputmode="url" placeholder="…apps.googleusercontent.com" value="' + esc(d.clientId || '') + '"></label>' +
       '<button class="btn-secondary" id="driveSave">Save client ID</button>' +
       (d.clientId ? '<button class="btn-ghost" id="driveCancelEdit">Cancel</button>' : '') +
-      '</div>';
+      '</div>' +
+      '<p class="hint">Do not have one? ' +
+        '<span class="link-inline" id="driveHelp">Show me how to get one</span> — ' +
+        'about fifteen minutes, once, and it is free.</p>';
+    $('#driveHelp').addEventListener('click', driveHelpModal);
     $('#driveSave').addEventListener('click', () => {
       const v = normalizeClientId($('#driveId').value);
       const problem = clientIdProblem(v);
@@ -3507,6 +3511,43 @@ function renderDriveBox() {
     state.drive = { clientId: '', fileId: null, lastSync: null, syncedAt: null };
     driveEditing = false;
     window.BPDrive.signOut(); save(); renderSetup();
+  });
+}
+
+/* The client ID is the one genuinely awkward part of this app, and pointing at
+   a README from a phone is not help. These are the same steps as SETUP.md,
+   short enough to follow with the Google console open in another tab. */
+function driveHelpModal() {
+  openModal({
+    title: 'Getting a Google client ID',
+    body:
+      '<p>Google makes every app identify itself. You are creating an identity for ' +
+        '<em>your own copy</em> — which is exactly why the file lands in your Drive and ' +
+        'nobody else can reach it. It is free.</p>' +
+      '<ol class="steps">' +
+        '<li><b>Make a project.</b> Go to <code>console.cloud.google.com</code>, sign in, ' +
+          'and use the project dropdown at the top → <b>New Project</b>. Call it anything. ' +
+          'Wait until the top bar shows it.</li>' +
+        '<li><b>Turn on the Drive API.</b> <b>APIs &amp; Services → Library</b>, search ' +
+          '<b>Google Drive API</b>, click <b>Enable</b>.</li>' +
+        '<li><b>Set up the consent screen.</b> Go to ' +
+          '<code>console.cloud.google.com/auth/audience</code>. App name anything, audience ' +
+          '<b>External</b>, your email as the contact. Leave it in <b>Testing</b>.</li>' +
+        '<li><b>Add yourself as a test user.</b> On that same page, <b>Test users → + Add ' +
+          'users</b> → your own Gmail address → <b>Save</b>. ' +
+          '<em>Skipping this is the single most common reason sign-in fails.</em></li>' +
+        '<li><b>Create the ID.</b> <b>Credentials → + Create credentials → OAuth client ID</b>, ' +
+          'type <b>Web application</b>. Under <b>Authorised JavaScript origins</b> add exactly:' +
+          '<br><code>' + esc(location.origin) + '</code><br>' +
+          'No trailing slash, no page name. Then <b>Create</b> and copy the ID.</li>' +
+        '<li><b>Paste it here</b> and tap <b>Sync now</b>. Google will warn that the app is ' +
+          'not verified — that is your own app in testing, so choose <b>Advanced → Go to…</b> ' +
+          'and continue.</li>' +
+      '</ol>' +
+      '<p class="hint">On your second device, paste the <em>same</em> ID and sign in with the ' +
+        '<em>same</em> Google account. Do not retype it by hand — take a Backup here and ' +
+        'Restore it there, and the ID travels with it.</p>',
+    actions: [{ label: 'Got it', kind: 'btn-primary' }]
   });
 }
 

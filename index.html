@@ -196,7 +196,7 @@
 
             <label class="field">
               <span>Note <em>(optional)</em></span>
-              <input type="text" id="expNote" maxlength="80" placeholder="e.g. Ponarasu store"
+              <input type="text" id="expNote" maxlength="80" placeholder="e.g. shop or what it was for"
                      autocomplete="off" autocapitalize="sentences" list="noteList">
             </label>
             <datalist id="noteList"></datalist>
@@ -422,7 +422,7 @@
             <div id="partySetupList" class="budget-list"></div>
 
             <div class="section-head"><h2>Data</h2></div>
-            <p class="hint" id="storageNote">Saved in this browser only. Back up regularly — clearing site data wipes it.</p>
+            <p class="hint" id="storageNote">Everything is saved in this browser, on this device — nothing is sent anywhere. <strong>Backup</strong> downloads a file you can keep or carry to another device; <strong>Restore</strong> reads one back. Clearing your browser data wipes the app, so keep a backup somewhere.</p>
             <div class="btn-grid">
               <button class="btn-secondary" id="backupBtn">Backup (JSON)</button>
               <button class="btn-secondary" id="restoreBtn">Restore</button>
@@ -435,7 +435,7 @@
             <input type="file" id="restoreFile" hidden>
 
             <div class="section-head"><h2>Google Drive sync</h2></div>
-            <p class="hint">Optional. Keeps one private file in your Drive so your laptop and phone share the same data. Needs a one-time Google client ID — see the README.</p>
+            <p class="hint">Optional, and the only way two devices stay in step on their own. It keeps <strong>one file in your own Google Drive</strong> and merges changes from both sides, so an expense added on your phone and one added on your laptop both survive. Once it is on, it syncs by itself.<br><br>Without it, moving data between devices means <strong>Backup</strong> here and <strong>Restore</strong> there, by hand.</p>
             <div id="driveBox"></div>
           </div>
         </div>
