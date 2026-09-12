@@ -6,3 +6,6 @@ Thumbs.db
 chrome-profile/
 .agents/
 skills-lock.json
+_*.html
+_*.py
+_shot/
