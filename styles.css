@@ -55,6 +55,8 @@
   --axis: #333c42;
   --muted-ink: #8a928c;
 
+  --tamil: "Noto Sans Tamil", "Nirmala UI", "Tamil Sangam MN", "Latha",
+           system-ui, sans-serif;
   --fig: ui-monospace, "Cascadia Mono", "SF Mono", "Roboto Mono", Consolas, "DejaVu Sans Mono", monospace;
   --ease: cubic-bezier(.22, .68, .24, 1);
 }
@@ -660,7 +662,7 @@ input[type="date"], input[type="month"] { color-scheme: dark; }
       linear-gradient(var(--text) 0 0) 8px 100% / 4px 100% no-repeat,
       linear-gradient(var(--accent) 0 0) 16px 100% / 4px 35% no-repeat;
   }
-  .brand-name { display: none; }
+  .brand-name { display: none; }   /* the rail is icons — the screen belongs to your data */
   .sidenav { display: flex; flex-direction: column; gap: 4px; }
   .snav {
     width: 36px; height: 36px; display: grid; place-items: center;
@@ -865,4 +867,20 @@ body.wiz-on { overflow: hidden; }
   .wiz-h { font-size: 23px; }
   .wiz-modes { grid-template-columns: 1fr; }
   .wiz-foot button { flex: 1 1 auto; }
+}
+
+/* The app says its name once, on the screen where a name is useful. Tamil
+   sits taller than Latin, so it gets its own line-height rather than
+   inheriting one tuned for the rest of the page. */
+.wordmark {
+  font-family: var(--tamil);
+  font-size: 22px; line-height: 1.6;
+  color: var(--accent); letter-spacing: .01em;
+  margin: 0 0 26px;
+}
+.wordmark span {
+  display: block;
+  font-family: system-ui, sans-serif;
+  font-size: 11px; letter-spacing: .18em; text-transform: uppercase;
+  color: var(--text-dim); margin-top: 2px;
 }

@@ -1,7 +1,7 @@
 {
-  "name": "Expense & Budget Planner",
-  "short_name": "Budget",
-  "description": "Monthly income, category budgets and expense tracking — works offline.",
+  "name": "கணக்கு வழக்கு",
+  "short_name": "கணக்கு வழக்கு",
+  "description": "Kanakku Vazhakku — plan a month, track what you spend, and see where it went. Works offline; your data stays on your device.",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",

@@ -3775,6 +3775,8 @@ function renderWiz() {
 function wizBody(id) {
   if (id === 'welcome') {
     return '' +
+      '<div class="wordmark">கணக்கு வழக்கு' +
+        '<span>Kanakku Vazhakku</span></div>' +
       '<h1 class="wiz-h">Let us set up your month.</h1>' +
       '<p class="wiz-p">Six short screens. Nothing here is permanent — every answer can be ' +
         'changed later in Setup.</p>' +
