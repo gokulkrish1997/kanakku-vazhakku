@@ -3455,16 +3455,20 @@ let driveEditing = false;
 function renderDriveBox() {
   const d = state.drive || {};
   const box = $('#driveBox');
+  const status = on => '<p class="drive-state' + (on ? ' on' : '') + '">' +
+    (on ? 'Connected — this device syncs to your Drive.'
+        : 'Not connected — this device keeps its own data, on its own.') + '</p>';
 
   if (!d.clientId || driveEditing) {
     box.innerHTML =
+      status(false) +
       '<div class="form"><label class="field"><span>Google OAuth client ID</span>' +
       '<input type="text" id="driveId" autocapitalize="off" autocorrect="off" spellcheck="false" ' +
         'inputmode="url" placeholder="…apps.googleusercontent.com" value="' + esc(d.clientId || '') + '"></label>' +
-      '<button class="btn-secondary" id="driveSave">Save client ID</button>' +
+      '<button class="btn-primary" id="driveSave">Connect Google Drive</button>' +
       (d.clientId ? '<button class="btn-ghost" id="driveCancelEdit">Cancel</button>' : '') +
       '</div>' +
-      '<p class="hint">Do not have one? ' +
+      '<p class="hint">Do not have a client ID? ' +
         '<span class="link-inline" id="driveHelp">Show me how to get one</span> — ' +
         'about fifteen minutes, once, and it is free.</p>';
     $('#driveHelp').addEventListener('click', driveHelpModal);
@@ -3476,7 +3480,9 @@ function renderDriveBox() {
       state.drive.fileId = null;          // a different client may see a different file
       driveEditing = false;
       window.BPDrive.signOut();
-      save(); renderSetup(); toast('Saved — now tap Sync now');
+      save(); renderSetup();
+      /* saving the ID is not the thing anybody wanted — connecting is */
+      driveSync();
     });
     const cancel = $('#driveCancelEdit');
     if (cancel) cancel.addEventListener('click', () => { driveEditing = false; renderSetup(); });
@@ -3485,6 +3491,7 @@ function renderDriveBox() {
 
   const tail = d.clientId.length > 34 ? '…' + d.clientId.slice(-34) : d.clientId;
   box.innerHTML =
+    status(true) +
     '<div class="btn-grid"><button class="btn-primary" id="driveSync">Sync now</button>' +
     '<button class="btn-secondary" id="driveEdit">Change ID</button></div>' +
     '<label class="check-row"><input type="checkbox" id="driveAuto"' + (d.auto === false ? '' : ' checked') + '>' +
@@ -3636,14 +3643,6 @@ function runSync(interactive) {
 
 function driveSync() { runSync(true); }
 
-/* ------------------------------------------------------------
-   The backup file in your own Drive.
-
-   Sync and backup are not the same job. Sync keeps two devices agreeing and
-   will happily agree on a mistake; the backup is a frozen copy from before
-   the mistake. It is one file, replaced rather than piling up, written at
-   most once a day unless you ask for it by hand.
-   ------------------------------------------------------------ */
 /* Pulling everything back onto a device that has nothing — a new phone, a
    cleared browser. Ordinary syncing merges; this deliberately replaces, which
    is what somebody staring at an empty app actually wants. */
@@ -4484,7 +4483,7 @@ function applyModules() {
   const lend = !!(state.modules && state.modules.lending);
   VIEWS = ALL_VIEWS.filter(v => v !== 'family' || lend);
   $$('.tab[data-view="family"], .snav[data-view="family"]').forEach(el => { el.hidden = !lend; });
-  $$('[data-type="reimb"]').forEach(el => { el.hidden = !lend; });
+  $$('[data-type="reimb"], [data-module="lending"]').forEach(el => { el.hidden = !lend; });
   if (!lend) {
     const strip = $('#familyStrip');
     if (strip) strip.hidden = true;

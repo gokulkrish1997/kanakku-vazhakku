@@ -960,3 +960,12 @@ body.wiz-on { overflow: hidden; }
   padding: 2px 6px; border-radius: 5px; font-family: var(--fig); font-size: 12.5px;
   overflow-wrap: anywhere;
 }
+
+/* Whether this device is connected is the first thing to know, so it is
+   stated rather than left to be inferred from which buttons are present. */
+.drive-state {
+  margin: 0 0 14px; padding: 10px 13px; font-size: 13.5px;
+  background: var(--panel); border-left: 2px solid var(--line);
+  border-radius: 0 var(--r-ctl) var(--r-ctl) 0; color: var(--text-dim);
+}
+.drive-state.on { border-left-color: var(--income); color: var(--text); }
