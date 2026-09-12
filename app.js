@@ -2180,6 +2180,8 @@ $('#fixedBillsBtn').addEventListener('click', () => {
 /* ============================================================
    CLOSE MONTH
    ============================================================ */
+$('#reviewBtn').addEventListener('click', () => reviewModal(viewMonth));
+
 $('#closeMonthBtn').addEventListener('click', () => {
   const m = month(viewMonth);
   if (m.closed) {
@@ -2227,7 +2229,8 @@ function closeMonthModal() {
           m.closedAt = new Date().toISOString();
           m.plan = snapshotPlan(viewMonth);
           save(); renderAllLight();
-          toast(saved >= 0 ? 'Closed — ' + fmt(saved) + ' left over' : 'Closed — over by ' + fmt(-saved));
+          /* the moment the month is done is the moment the review is worth reading */
+          setTimeout(() => reviewModal(viewMonth), 60);
         } }
     ]
   });
@@ -3701,6 +3704,236 @@ function stampSync(fileId) {
   if (state.drive.backup && Date.now() - (state.drive.backupAt || 0) > DAY) {
     setTimeout(() => backupToDrive(false), 1200);
   }
+}
+
+/* ============================================================
+   MONTH-END REVIEW
+
+   Capture is the easy half. The point of a month of typing is the
+   twenty minutes at the end when you find out where it went — so this
+   is the screen that says it in words rather than leaving somebody to
+   read a chart and draw their own conclusion.
+
+   It also corrects the budget. Whatever the first plan was — drafted
+   from income and city, or typed in by hand — it was a guess made
+   before there was any evidence. After two complete months there is
+   evidence, and a budget that never matches reality is one nobody
+   looks at twice.
+   ============================================================ */
+
+/* Only complete months may testify. A half-finished September would
+   drag every median down and produce confident advice to cut budgets
+   that are actually fine. */
+function completeMonths(uptoKey, n) {
+  const cur = monthKeyOf(new Date());
+  return Object.keys(state.months)
+    .filter(k => k <= uptoKey && (k < cur || state.months[k].closed))
+    .filter(k => (state.months[k].expenses || []).some(x => x.type !== 'reimb'))
+    .sort()
+    .slice(-n);
+}
+
+function spentOnCat(key, catId) {
+  const m = readMonth(key);
+  let t = 0;
+  m.expenses.forEach(x => {
+    if (x.type !== 'reimb' && x.cat === catId) t += Number(x.amount) || 0;
+  });
+  return t;
+}
+
+function median(xs) {
+  const a = xs.slice().sort((p, q) => p - q);
+  const mid = a.length >> 1;
+  return a.length % 2 ? a[mid] : (a[mid - 1] + a[mid]) / 2;
+}
+
+/* Which budgets are simply wrong, judged on behaviour rather than one
+   bad month. Fixed commitments are left alone — rent is not a habit,
+   and nudging it would be nonsense. */
+function budgetAdvice(uptoKey) {
+  const keys = completeMonths(uptoKey, 3);
+  if (keys.length < 2) return [];
+
+  const out = [];
+  state.budgets.forEach(b => {
+    if (b.fixed || b.track) return;
+    const planned = plannedFor(b, uptoKey);
+    if (planned <= 0) return;
+
+    const actuals = keys.map(k => spentOnCat(k, b.id));
+    const med = median(actuals);
+    const overs = actuals.filter(a => a > planned * 1.12).length;
+    const unders = actuals.filter(a => a < planned * 0.65).length;
+
+    if (overs >= 2 && med > planned) {
+      const to = roundMoney(med);
+      if (to > planned) out.push({
+        cat: b, from: planned, to: to, dir: 'up',
+        why: 'Over in ' + overs + ' of the last ' + actuals.length + ' months. ' +
+             fmt(to) + ' is nearer what it actually costs.'
+      });
+    } else if (unders >= 2 && planned - med >= 200) {
+      const to = roundMoney(med * 1.1);
+      if (to < planned) out.push({
+        cat: b, from: planned, to: to, dir: 'down',
+        why: 'Never close to ' + fmt(planned) + ' in ' + unders + ' of ' + actuals.length +
+             ' months. Dropping it frees ' + fmt(planned - to) + ' to save.'
+      });
+    }
+  });
+
+  /* biggest correction first — that is the one worth reading */
+  return out.sort((x, y) => Math.abs(y.to - y.from) - Math.abs(x.to - x.from));
+}
+
+/* Everything the review wants to say, gathered before any of it is
+   turned into markup. */
+function monthReview(key) {
+  const c = computeMonth(key);
+  const money = monthMoney(key);
+  const m = readMonth(key);
+
+  const over = c.rows.filter(r => r.planned > 0 && r.spent > r.planned)
+                     .sort((a, b) => (b.spent - b.planned) - (a.spent - a.planned));
+  const under = c.rows.filter(r => r.planned > 0 && r.spent < r.planned * 0.8)
+                      .sort((a, b) => (b.planned - b.spent) - (a.planned - a.spent));
+
+  const trackRow = c.rows.filter(r => r.budget.track)[0];
+  const unplanned = trackRow ? trackRow.spent : 0;
+
+  /* The single largest thing bought — but only among things that were a
+     decision. Rent is always the biggest expense and naming it every month
+     teaches nobody anything. */
+  let biggest = null;
+  m.expenses.forEach(x => {
+    if (x.type === 'reimb') return;
+    const b = budgetById(x.cat);
+    if (b && b.fixed) return;
+    const amt = Number(x.amount) || 0;
+    if (!biggest || amt > biggest.amount) {
+      biggest = { amount: amt, note: x.note, cat: nameOf(state.budgets, x.cat, 'Uncategorised'), date: x.date };
+    }
+  });
+
+  /* what moved against this person's own history, which beats any
+     outside benchmark — earlier months only, or a category is compared
+     with itself and always wins */
+  const past = completeMonths(key, 4).filter(k => k !== key);
+  let riser = null;
+  if (past.length >= 2) {
+    c.rows.forEach(r => {
+      if (r.budget.fixed || r.budget.track || r.spent <= 0) return;
+      const was = median(past.map(k => spentOnCat(k, r.budget.id)));
+      if (was < 200) return;                      // too small to make a story of
+      const jump = r.spent - was;
+      if (jump > was * 0.25 && (!riser || jump > riser.jump))
+        riser = { name: r.budget.name, was: was, now: r.spent, jump: jump };
+    });
+  }
+
+  const advice = budgetAdvice(key);
+  if (riser && advice.some(a => a.cat.name === riser.name)) riser = null;
+
+  return {
+    key: key, income: c.income, spent: c.spent, lent: c.lent,
+    net: money.net, carryIn: money.carryIn, position: money.position,
+    over: over, under: under, unplanned: unplanned, biggest: biggest,
+    riser: riser, advice: advice, months: completeMonths(key, 3).length
+  };
+}
+
+/* ---------------- the screen ---------------- */
+
+function reviewModal(key) {
+  const r = monthReview(key);
+  const verdict = r.net >= 0
+    ? '<b class="rv-good">' + fmt(r.net) + ' better off</b>'
+    : '<b class="rv-bad">' + fmt(-r.net) + ' worse off</b>';
+
+  const overTotal = r.over.reduce((t, x) => t + (x.spent - x.planned), 0);
+
+  let body = '<div class="rv-head">' + monthLabel(key, true) + ' left you ' + verdict + '</div>' +
+    '<div class="stat-lines">' +
+      line('Started with', fmt(r.carryIn)) +
+      line('Came in', '+' + fmt(r.income)) +
+      line('Spent', '−' + fmt(r.spent)) +
+      (r.lent ? line('Laid out for others', '−' + fmt(r.lent)) : '') +
+      '<div class="stat-line total"><span>Ended with</span><b>' + fmt(r.position) + '</b></div>' +
+    '</div>';
+
+  /* where it went wrong, in order of how much it cost */
+  if (r.over.length) {
+    body += '<div class="section-head sub"><h2>Where you went over</h2></div>' +
+      '<div class="rv-list">' + r.over.slice(0, 6).map(x =>
+        '<div class="rv-row"><div class="rv-name">' + esc(x.budget.name) + '</div>' +
+        '<div class="rv-bar"><span style="width:' +
+          Math.min(100, Math.round((x.spent / Math.max(1, x.planned)) * 100 - 100) + 100) + '%"></span></div>' +
+        '<div class="rv-amt bad">+' + fmt(x.spent - x.planned) + '</div></div>').join('') +
+      '</div>' +
+      '<p class="hint">' + fmt(overTotal) + ' more than planned across ' + r.over.length +
+        (r.over.length === 1 ? ' category' : ' categories') + '.</p>';
+  } else {
+    body += '<p class="rv-clean">Nothing went over budget this month.</p>';
+  }
+
+  if (r.riser) {
+    body += '<div class="rv-note"><b>' + esc(r.riser.name) + ' is climbing.</b>' +
+      '<p>You usually spend about ' + fmt(r.riser.was) + ' here. This month it was ' +
+      fmt(r.riser.now) + ' — ' + fmt(r.riser.jump) + ' more than your own normal.</p></div>';
+  }
+
+  if (r.unplanned > 0) {
+    body += '<div class="rv-note"><b>' + fmt(r.unplanned) + ' was unplanned.</b>' +
+      '<p>Money that did not belong to any category you set. Some months that is bad luck. ' +
+      'If it happens every month, it is a category you have not named yet.</p></div>';
+  }
+
+  if (r.biggest && r.biggest.amount > 0) {
+    body += '<div class="rv-note"><b>Biggest single expense: ' + fmt(r.biggest.amount) + '</b>' +
+      '<p>' + esc(r.biggest.note || r.biggest.cat) + ' on ' + dayLabel(r.biggest.date) + '.</p></div>';
+  }
+
+  /* the part that changes next month rather than describing this one */
+  if (r.advice.length) {
+    body += '<div class="section-head sub"><h2>Your budget is out of date</h2></div>' +
+      '<p class="hint">Based on ' + r.months + ' complete months, not this one alone.</p>' +
+      '<div class="rv-advice">' + r.advice.map((a, i) =>
+        '<label class="rv-adv"><input type="checkbox" data-adv="' + i + '" checked>' +
+          '<span class="rv-adv-main"><b>' + esc(a.cat.name) + '</b>' +
+          '<span class="rv-adv-move">' + fmt(a.from) + ' <i>→</i> ' +
+            '<em class="' + (a.dir === 'up' ? 'bad' : 'good') + '">' + fmt(a.to) + '</em></span>' +
+          '<span class="rv-adv-why">' + esc(a.why) + '</span></span></label>').join('') +
+      '</div>';
+  } else if (r.months >= 2) {
+    body += '<p class="rv-clean">Your budget matches what you actually spend. Nothing to change.</p>';
+  } else {
+    body += '<p class="hint">After two complete months the app will start telling you which ' +
+      'of your budgets are set too high or too low.</p>';
+  }
+
+  openModal({
+    title: 'How ' + monthLabel(key) + ' went',
+    body: body,
+    actions: [
+      { label: 'Close' },
+      r.advice.length ? { label: 'Update budgets', kind: 'btn-primary', onClick: () => {
+          let n = 0;
+          $$('[data-adv]').forEach(box => {
+            if (!box.checked) return;
+            const a = r.advice[+box.dataset.adv];
+            const b = budgetById(a.cat.id);
+            if (!b) return;
+            b.amount = a.to;
+            n++;
+          });
+          if (!n) { toast('Nothing selected'); return false; }
+          save();
+          renderAll();
+          toast(n === 1 ? 'One budget updated' : n + ' budgets updated');
+        } } : null
+    ]
+  });
 }
 
 /* ============================================================

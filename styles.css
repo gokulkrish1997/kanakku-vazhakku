@@ -884,3 +884,64 @@ body.wiz-on { overflow: hidden; }
   font-size: 11px; letter-spacing: .18em; text-transform: uppercase;
   color: var(--text-dim); margin-top: 2px;
 }
+
+/* ============================================================
+   MONTH-END REVIEW
+
+   The one screen that draws a conclusion instead of showing a
+   number. Prose weight, not table weight — a person reads this
+   once a month, slowly.
+   ============================================================ */
+.rv-head {
+  font-size: 18px; line-height: 1.45; margin: 0 0 16px;
+  color: var(--text-dim);
+}
+.rv-head b { font-family: var(--fig); font-size: 20px; }
+.rv-good { color: var(--income); }
+.rv-bad { color: var(--spent); }
+
+.rv-list { margin: 4px 0 6px; }
+.rv-row { display: flex; align-items: center; gap: 10px; padding: 7px 0; }
+.rv-name { flex: 0 0 34%; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rv-bar { flex: 1 1 auto; height: 6px; background: var(--track); border-radius: 3px; overflow: hidden; }
+.rv-bar span { display: block; height: 100%; background: var(--spent); border-radius: 3px; }
+.rv-amt { flex: 0 0 auto; font-family: var(--fig); font-size: 13.5px; }
+.rv-amt.bad { color: var(--spent); }
+
+.rv-note {
+  border-left: 2px solid var(--line); background: var(--panel);
+  padding: 12px 14px; margin: 14px 0 0; border-radius: 0 var(--r-ctl) var(--r-ctl) 0;
+}
+.rv-note b { display: block; font-size: 14px; margin-bottom: 3px; }
+.rv-note p { margin: 0; color: var(--text-dim); font-size: 13.5px; line-height: 1.5; }
+
+.rv-clean {
+  color: var(--income); font-size: 14px; margin: 16px 0 0;
+  padding: 12px 14px; background: var(--panel); border-radius: var(--r-ctl);
+}
+
+.rv-advice { margin: 6px 0 0; }
+.rv-adv {
+  display: flex; gap: 11px; align-items: flex-start;
+  padding: 12px 13px; margin-bottom: 7px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-ctl);
+  cursor: pointer;
+}
+.rv-adv:hover { border-color: var(--axis); }
+/* `.modal input` styles every field full-width AND sets appearance:none,
+   which first turned this checkbox into a 336px block and then, once sized,
+   painted nothing at all. Both have to be handed back. */
+.rv-adv input[type="checkbox"] {
+  -webkit-appearance: checkbox; appearance: auto;
+  width: 17px; height: 17px; min-width: 0; min-height: 0; flex: 0 0 17px;
+  padding: 0; margin: 2px 0 0; border: 0; background: none;
+  accent-color: var(--accent);
+}
+.rv-adv-main { display: block; flex: 1 1 auto; min-width: 0; }
+.rv-adv-main b { display: block; font-size: 14px; }
+.rv-adv-move { display: block; font-family: var(--fig); font-size: 13px; margin: 3px 0 4px; color: var(--text-dim); }
+.rv-adv-move i { font-style: normal; opacity: .5; padding: 0 3px; }
+.rv-adv-move em.bad { font-style: normal; color: var(--spent); }
+.rv-adv-move em.good { font-style: normal; color: var(--income); }
+.rv-adv-why { display: block; color: var(--text-dim); font-size: 12.5px; line-height: 1.45;
+  overflow-wrap: anywhere; }
