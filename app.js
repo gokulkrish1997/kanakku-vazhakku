@@ -152,10 +152,18 @@ function suggestBudgets(opts, anchor) {
   const fixedTotal = commitments.reduce((t, c) => t + c.amount, 0);
 
   const left = Math.max(0, income - fixedTotal);
-  /* Plan four fifths of what is left and let the rest be the saving. There
+  const share = income > 0 ? left / income : 0;
+
+  /* Hold back a slice as the saving rather than planning every rupee. There
      is no savings category on purpose — money not spent simply carries into
-     next month, and that carry IS the saving. */
-  const spendable = left * 0.8;
+     next month, and that carry IS the saving.
+
+     The slice shrinks as commitments grow, and reaches zero when they have
+     eaten the month: telling somebody with ₹4,000 left to save a fifth of it
+     is advice they cannot take, and pretending otherwise is how budgets get
+     abandoned in week two. */
+  const saveRate = share >= 0.45 ? 0.22 : share >= 0.30 ? 0.15 : share >= 0.20 ? 0.08 : 0;
+  const spendable = left * (1 - saveRate);
 
   const pf = 1 + 0.5 * (household - 1);   // a second person costs about half a first
   const rows = CAT_LIBRARY.map(c => ({
@@ -168,12 +176,20 @@ function suggestBudgets(opts, anchor) {
   budgets.push(trackingBucket(anchor));
 
   const planned = budgets.reduce((t, b) => t + b.amount, 0);
+
+  /* Below a fifth left over, no arrangement of these numbers is comfortable.
+     Say so plainly instead of handing back a tidy table that quietly gives
+     three people ₹900 of groceries. */
+  const tight = income > 0 && share < 0.20;
+
   return {
     budgets: budgets,
     income: income,
     commitments: fixedTotal,
+    left: left,
     planned: planned,
     saving: income - planned,      // negative means the plan does not fit
+    tight: tight,
     tier: tier, household: household
   };
 }
