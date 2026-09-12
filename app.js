@@ -445,9 +445,12 @@ function migrate(s) {
     s.people.forEach(p => { if (typeof p.share !== 'number') p.share = even; });
   }
   if (!s.drive || typeof s.drive !== 'object') s.drive = base.drive;
-  if (typeof s.drive.backup !== 'boolean') s.drive.backup = false;
-  if (!s.drive.backupId) s.drive.backupId = null;
-  if (!s.drive.backupAt) s.drive.backupAt = null;
+  /* There used to be a second, hidden Drive file and a toggle for it. One
+     visible file does both jobs, so an upgrading install drops the extra
+     bookkeeping — the sync file it already has keeps working. */
+  delete s.drive.backup;
+  delete s.drive.backupId;
+  delete s.drive.backupAt;
 
   /* an account carries a starting balance and the month it applies from;
      every later month opens where the previous one closed */
@@ -3182,7 +3185,7 @@ function download(filename, text, mime) {
 $('#backupBtn').addEventListener('click', () => {
   state.lastBackup = new Date().toISOString();
   save();
-  download('budget-backup-' + todayStr() + '.json', JSON.stringify(state, null, 2));
+  download('kanakku-vazhakku-' + todayStr() + '.json', JSON.stringify(state, null, 2));
   renderSetup();
   toast('Backup downloaded');
 });
@@ -3221,16 +3224,16 @@ function readBackup(text) {
     parsed = JSON.parse(text);
   } catch (err) {
     if (/^Month,Date,/i.test(text)) {
-      return { error: 'That is the CSV export, not the backup. Pick the file named budget-backup-….json.' };
+      return { error: 'That is the CSV export, not the backup. Pick the file named kanakku-vazhakku-….json.' };
     }
     if (/^</.test(text)) {
       return { error: 'That is a web page, not a backup — a share link was saved instead of the file. Download the file itself and retry.' };
     }
-    return { error: 'That file is not valid JSON. Pick the file named budget-backup-….json.' };
+    return { error: 'That file is not valid JSON. Pick the file named kanakku-vazhakku-….json.' };
   }
 
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { error: 'That file does not contain budget data. Pick the file named budget-backup-….json.' };
+    return { error: 'That file does not contain budget data. Pick the file named kanakku-vazhakku-….json.' };
   }
 
   // tolerate a backup that something has wrapped in an outer object
@@ -3243,11 +3246,11 @@ function readBackup(text) {
 
   if (!s.months && !s.budgets) {
     if (s.start_url || s.icons || s.short_name) {
-      return { error: 'That is the app’s manifest file, not your data. Pick the file named budget-backup-….json.' };
+      return { error: 'That is the app’s manifest file, not your data. Pick the file named kanakku-vazhakku-….json.' };
     }
     const keys = Object.keys(parsed).slice(0, 4).join(', ');
     return { error: 'This JSON has no budget data in it' + (keys ? ' — it contains: ' + keys : '') +
-                    '. Pick the file named budget-backup-….json.' };
+                    '. Pick the file named kanakku-vazhakku-….json.' };
   }
 
   // one of the two may legitimately be missing; migrate() fills the rest in
@@ -3277,7 +3280,7 @@ function restoreProblem(msg) {
   openModal({
     title: 'That file will not restore',
     body: '<p>' + esc(msg) + '</p><p>The backup is the file you get from <strong>Backup (JSON)</strong> ' +
-          'on the other device. Its name looks like <code>budget-backup-2026-08-12.json</code>.</p>',
+          'on the other device. Its name looks like <code>kanakku-vazhakku-2026-08-12.json</code>.</p>',
     actions: [{ label: 'OK', kind: 'btn-primary' }]
   });
 }
@@ -3483,16 +3486,10 @@ function renderDriveBox() {
     '<label class="check-row"><input type="checkbox" id="driveAuto"' + (d.auto === false ? '' : ' checked') + '>' +
       '<span class="cr-name">Sync automatically' +
       '<small>On opening the app, and a few seconds after you add something</small></span></label>' +
-    '<label class="check-row"><input type="checkbox" id="driveBackup"' + (d.backup ? ' checked' : '') + '>' +
-      '<span class="cr-name">Keep a backup file in Drive' +
-      '<small>One file called budget-backup.json, replaced each day — yours to open or download</small></span></label>' +
-    (d.backup
-      ? '<div class="btn-grid"><button class="btn-secondary" id="driveBackupNow">Back up now</button>' +
-        '<button class="btn-secondary" id="driveRestore">Restore from Drive</button></div>' +
-        '<p class="hint">' + (d.backupAt
-          ? 'Backed up ' + new Date(d.backupAt).toLocaleString(CUR.locale)
-          : 'Not backed up yet.') + '</p>'
-      : '') +
+    '<div class="btn-grid"><button class="btn-secondary" id="driveRestore">Restore from Drive</button></div>' +
+    '<p class="hint">Your data lives in one file in your own Drive called ' +
+      '<code>' + esc(window.BPDrive.FILENAME) + '</code>. Syncing writes it. ' +
+      'You can open, download or delete it like any other file you own.</p>' +
     '<p class="hint"><span id="syncStatus"></span>' +
       (syncNeedsSignIn ? '<strong>Auto-sync needs you to sign in again — tap Sync now.</strong><br>' : '') +
       (d.syncedAt ? 'Last synced ' + new Date(d.syncedAt).toLocaleString(CUR.locale) : 'Not synced yet.') + '<br>' +
@@ -3504,15 +3501,7 @@ function renderDriveBox() {
     save();
     toast(e.target.checked ? 'Auto-sync on' : 'Auto-sync off — use Sync now');
   });
-  $('#driveBackup').addEventListener('change', e => {
-    state.drive.backup = e.target.checked;
-    save();
-    if (e.target.checked) { toast('Backing up to Drive…'); backupToDrive(true); }
-    else toast('Drive backup off');
-  });
-  const bNow = $('#driveBackupNow'), bRes = $('#driveRestore');
-  if (bNow) bNow.addEventListener('click', () => backupToDrive(true));
-  if (bRes) bRes.addEventListener('click', restoreFromDrive);
+  $('#driveRestore').addEventListener('click', restoreFromDrive);
   $('#driveEdit').addEventListener('click', () => { driveEditing = true; renderSetup(); });
   $('#driveForget').addEventListener('click', () => {
     state.drive = { clientId: '', fileId: null, lastSync: null, syncedAt: null };
@@ -3614,68 +3603,37 @@ function driveSync() { runSync(true); }
    the mistake. It is one file, replaced rather than piling up, written at
    most once a day unless you ask for it by hand.
    ------------------------------------------------------------ */
-let backingUp = false;
-const DAY = 24 * 3600 * 1000;
-
-function backupToDrive(interactive) {
-  const d = state.drive;
-  if (!d || !d.clientId) { if (interactive) toast('Add the client ID first'); return Promise.resolve(); }
-  if (!interactive && !d.backup) return Promise.resolve();
-  if (backingUp) return Promise.resolve();
-  backingUp = true;
-  if (interactive) toast('Backing up to Drive…');
-
-  return window.BPDrive.saveBackup(d.clientId, state, d.backupId, interactive)
-    .then(id => {
-      state.drive.backupId = id;
-      state.drive.backupAt = Date.now();
-      state.drive.backup = true;
-      state.lastBackup = Date.now();
-      save(true);
-      renderDriveBoxIfVisible();
-      if (interactive) toast('Backed up to Drive');
-    })
-    .catch(err => {
-      if (interactive) {
-        openModal({
-          title: 'Could not write the backup',
-          body: '<p>' + esc(err.message) + '</p>' +
-                '<p>The backup needs one extra Google permission the first time — the one that ' +
-                'lets this app create its own file in your Drive. Tap <strong>Back up now</strong> ' +
-                'and accept it on the Google screen.</p>',
-          actions: [{ label: 'OK', kind: 'btn-primary' }]
-        });
-      }
-    })
-    .then(() => { backingUp = false; });
-}
-
+/* Pulling everything back onto a device that has nothing — a new phone, a
+   cleared browser. Ordinary syncing merges; this deliberately replaces, which
+   is what somebody staring at an empty app actually wants. */
 function restoreFromDrive() {
   const d = state.drive;
   if (!d || !d.clientId) { toast('Add the client ID first'); return; }
-  toast('Fetching the backup…');
-  window.BPDrive.loadBackup(d.clientId, d.backupId)
+  toast('Fetching from Drive…');
+  window.BPDrive.fetchRemote(d.clientId, true)
     .then(res => {
-      const parsed = readBackup(JSON.stringify(res.data));
+      if (!res.remote) { restoreProblem('There is nothing in your Drive yet — tap Sync now first.'); return; }
+      const parsed = readBackup(JSON.stringify(res.remote));
       if (parsed.error) { restoreProblem(parsed.error); return; }
       const n = parsed.summary;
       openModal({
-        title: 'Restore the Drive backup?',
+        title: 'Replace this device with your Drive copy?',
         body:
           '<div class="stat-lines">' +
             line('Months', String(n.months)) +
             line('Entries', String(n.entries)) +
-            line('Categories', String(n.categories || 'default set')) +
+            line('Categories', String(n.categories || 'none')) +
           '</div>' +
-          '<p>This replaces everything on this device with the backup file from your Drive. ' +
-          'Your live sync file is not touched until the next sync.</p>',
+          '<p>This replaces everything on this device with what is in your Drive. ' +
+          'Anything here that has not been synced yet will be lost.</p>',
         actions: [
           { label: 'Cancel' },
-          { label: 'Restore', kind: 'btn-primary', onClick: () => {
+          { label: 'Replace', kind: 'btn-primary', onClick: () => {
               state = migrate(parsed.state);
-              state.drive.backupId = res.fileId;
+              state.drive.fileId = res.fileId;
+              setCurrency(state.currency.code, state.currency.locale);
               save(); viewMonth = monthKeyOf(new Date());
-              renderAll(); toast('Restored from Drive');
+              applyModules(); renderAll(); toast('Restored from Drive');
             } }
         ]
       });
@@ -3700,10 +3658,6 @@ function stampSync(fileId) {
   state.drive.fileId = fileId || state.drive.fileId;
   state.drive.syncedAt = state.updatedAt;
   save(true);
-  // a finished sync is the natural moment to refresh the daily copy
-  if (state.drive.backup && Date.now() - (state.drive.backupAt || 0) > DAY) {
-    setTimeout(() => backupToDrive(false), 1200);
-  }
 }
 
 /* ============================================================
