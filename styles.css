@@ -969,3 +969,25 @@ body.wiz-on { overflow: hidden; }
   border-radius: 0 var(--r-ctl) var(--r-ctl) 0; color: var(--text-dim);
 }
 .drive-state.on { border-left-color: var(--income); color: var(--text); }
+
+/* ---------------- replan / recategorise ---------------- */
+.rp-leaving { margin: 8px 0 0 !important; font-size: 13px; color: var(--text) !important; }
+.rp-leaving i { font-style: normal; color: var(--text-dim); }
+
+.rc-group {
+  background: var(--panel); border: 1px solid var(--line);
+  border-radius: var(--radius); padding: 13px 14px; margin-bottom: 10px;
+}
+.rc-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.rc-head b { font-size: 14.5px; }
+.rc-head span { font-family: var(--fig); font-size: 12.5px; color: var(--text-dim); white-space: nowrap; }
+.rc-items { display: flex; flex-wrap: wrap; gap: 5px; margin: 9px 0 11px; }
+.rc-items span {
+  font-size: 12px; color: var(--text-dim);
+  background: var(--raise); border-radius: 5px; padding: 3px 8px;
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.rc-items .rc-more { background: none; padding: 3px 2px; font-style: italic; }
+.rc-move { display: flex; align-items: center; gap: 10px; }
+.rc-move > span { font-size: 13px; color: var(--text-dim); flex: 0 0 auto; }
+.rc-move select { flex: 1 1 auto; min-width: 0; min-height: 42px; padding: 9px 11px; }

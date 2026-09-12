@@ -2184,6 +2184,7 @@ $('#fixedBillsBtn').addEventListener('click', () => {
    CLOSE MONTH
    ============================================================ */
 $('#reviewBtn').addEventListener('click', () => reviewModal(viewMonth));
+$('#replanBtn').addEventListener('click', replanModal);
 
 $('#closeMonthBtn').addEventListener('click', () => {
   const m = month(viewMonth);
@@ -3698,6 +3699,283 @@ function stampSync(fileId) {
   state.drive.fileId = fileId || state.drive.fileId;
   state.drive.syncedAt = state.updatedAt;
   save(true);
+}
+
+/* ============================================================
+   REPLANNING
+
+   The first budget was drafted before there was any evidence, and lives
+   change — a raise, a move, a child, an EMI paid off. This redraws the
+   whole plan from the same four questions first-run setup asks.
+
+   Replacing a plan replaces CATEGORIES, and categories have history
+   filed under them. The rule here is that no expense is ever orphaned:
+   a category that still holds spending is kept (at zero) rather than
+   deleted, the user is told exactly which ones and how much is filed
+   there, and the recategorise step is offered immediately rather than
+   left for them to discover something is wrong later.
+   ============================================================ */
+
+function expensesInCat(catId) {
+  const out = [];
+  Object.keys(state.months).forEach(k => {
+    (state.months[k].expenses || []).forEach(x => {
+      if (x.type !== 'reimb' && x.cat === catId) out.push(x);
+    });
+  });
+  return out;
+}
+
+let rp = null;
+
+function replanModal() {
+  const st = state.setup || {};
+  /* Whatever is already marked as a fixed cost IS this person's commitments
+     as far as the app is concerned — better than asking them to retype rent. */
+  const fromPlan = state.budgets.filter(b => b.fixed && !b.track)
+    .map(b => ({ name: b.name, amount: plannedFor(b, viewMonth) }));
+  rp = {
+    income: st.income || state.defaultIncome || '',
+    household: st.household || 1,
+    city: st.city || 'city',
+    commitments: (fromPlan.length ? fromPlan
+      : (st.commitments || []).slice()).concat([{ name: '', amount: '' }])
+  };
+  openModal({
+    title: 'Rebuild the budget plan',
+    body: replanFormHTML(),
+    onOpen: wireReplanForm,
+    actions: [
+      { label: 'Cancel' },
+      { label: 'Build the plan', kind: 'btn-primary', onClick: () => {
+          readReplanForm();
+          const income = parseFloat(rp.income) || 0;
+          if (income <= 0) { toast('Enter what you earn, so there is something to plan'); return false; }
+          setTimeout(replanPreview, 0);
+        } }
+    ]
+  });
+}
+
+function replanFormHTML() {
+  return '' +
+    '<p>Answer these four and the app drafts a whole month. Nothing changes ' +
+      'until you see the draft and accept it.</p>' +
+    '<div class="form"><label class="field"><span>What reaches your account each month?</span>' +
+      '<input type="number" id="rpIncome" inputmode="decimal" value="' + esc(rp.income) +
+      '" placeholder="Take-home pay"></label></div>' +
+    '<div class="wiz-field"><span class="field-label">What is already spoken for?</span>' +
+      '<p class="hint tight">Rent, EMIs, fees — anything that leaves every month whatever ' +
+        'else happens. These go in at their exact amount.</p>' +
+      '<div id="rpComs">' + rp.commitments.map(rpComRow).join('') + '</div>' +
+      '<button type="button" class="btn-ghost wiz-add" id="rpAddCom">+ Add another</button></div>' +
+    '<div class="wiz-field"><span class="field-label">How many people does this money feed?</span>' +
+      '<div class="wiz-chips" id="rpHouse">' + [1, 2, 3, 4, 5, 6].map(n =>
+        '<button type="button" class="cat-chip sm' + (rp.household === n ? ' sel' : '') +
+        '" data-house="' + n + '">' + (n === 6 ? '6+' : n) + '</button>').join('') + '</div></div>' +
+    '<div class="wiz-field"><span class="field-label">Where do you live?</span>' +
+      '<div class="wiz-chips" id="rpCity">' + CITY_TIERS.map(t =>
+        '<button type="button" class="cat-chip' + (rp.city === t.id ? ' sel' : '') +
+        '" data-city="' + t.id + '">' + esc(t.name) + '</button>').join('') + '</div></div>';
+}
+
+const rpComRow = (c, i) =>
+  '<div class="wiz-row" data-rpcom="' + i + '">' +
+    '<input type="text" class="rp-com-name" maxlength="28" value="' + esc(c.name) + '" placeholder="Rent, EMI, fees…">' +
+    '<input type="number" class="rp-com-amt" inputmode="decimal" value="' + esc(c.amount) + '" placeholder="0">' +
+    '<button type="button" class="icon-btn rp-com-del" title="Remove">×</button>' +
+  '</div>';
+
+function readReplanForm() {
+  const inc = $('#rpIncome');
+  if (inc) rp.income = inc.value;
+  $$('[data-rpcom]').forEach(row => {
+    const c = rp.commitments[+row.dataset.rpcom];
+    if (!c) return;
+    c.name = $('.rp-com-name', row).value;
+    c.amount = $('.rp-com-amt', row).value;
+  });
+}
+
+function wireReplanForm() {
+  const body = $('#modalBody');
+  const redraw = () => { $('#modalBody').innerHTML = replanFormHTML(); wireReplanForm(); };
+  $('#rpAddCom').addEventListener('click', () => {
+    readReplanForm(); rp.commitments.push({ name: '', amount: '' }); redraw();
+  });
+  body.addEventListener('click', e => {
+    const h = e.target.closest('[data-house]');
+    if (h) { readReplanForm(); rp.household = +h.dataset.house; redraw(); return; }
+    const c = e.target.closest('[data-city]');
+    if (c) { readReplanForm(); rp.city = c.dataset.city; redraw(); return; }
+    const d = e.target.closest('.rp-com-del');
+    if (d) {
+      readReplanForm();
+      rp.commitments.splice(+d.closest('[data-rpcom]').dataset.rpcom, 1);
+      if (!rp.commitments.length) rp.commitments.push({ name: '', amount: '' });
+      redraw();
+    }
+  });
+}
+
+/* ---------------- the draft, and what it would cost ---------------- */
+
+function replanPreview() {
+  const anchor = monthKeyOf(new Date());
+  const draft = suggestBudgets({
+    income: parseFloat(rp.income) || 0,
+    household: rp.household, city: rp.city,
+    commitments: rp.commitments.map(c => ({ name: c.name, amount: parseFloat(c.amount) || 0 }))
+  }, anchor);
+
+  const newIds = {};
+  draft.budgets.forEach(b => { newIds[b.id] = true; });
+
+  const added = draft.budgets.filter(b => !b.track && !budgetById(b.id));
+  const leaving = state.budgets.filter(b => !b.track && !newIds[b.id])
+    .map(b => ({ budget: b, items: expensesInCat(b.id) }));
+  const withHistory = leaving.filter(l => l.items.length);
+  const entries = withHistory.reduce((t, l) => t + l.items.length, 0);
+  const spent = withHistory.reduce((t, l) =>
+    t + l.items.reduce((u, x) => u + (Number(x.amount) || 0), 0), 0);
+
+  const body =
+    (draft.tight
+      ? '<div class="wiz-warn"><b>This is going to be tight.</b><p>' + fmt(draft.commitments) +
+        ' of your ' + fmt(draft.income) + ' is already committed, leaving ' + fmt(draft.left) +
+        ' for everything else.</p></div>'
+      : '<div class="stat-lines">' +
+          line('Comes in', fmt(draft.income)) +
+          line('Already committed', '−' + fmt(draft.commitments)) +
+          line('Planned below', '−' + fmt(draft.planned - draft.commitments)) +
+          '<div class="stat-line total"><span>Left over each month</span><b>' + fmt(draft.saving) + '</b></div>' +
+        '</div>') +
+
+    /* the thing he asked to be told loudly, because it is the destructive bit */
+    (withHistory.length
+      ? '<div class="wiz-warn"><b>This changes your categories.</b>' +
+        '<p><strong>' + withHistory.length + (withHistory.length === 1 ? ' category is' : ' categories are') +
+        '</strong> not in the new plan, and ' + entries +
+        (entries === 1 ? ' expense is' : ' expenses are') + ' filed under ' +
+        (withHistory.length === 1 ? 'it' : 'them') + ' — ' + fmt(spent) + ' of history.</p>' +
+        '<p>Nothing will be deleted. They are kept with no budget, and the next screen ' +
+        'lets you move those expenses into the new categories.</p>' +
+        '<p class="rp-leaving">' + withHistory.map(l =>
+          esc(l.budget.name) + ' <i>(' + l.items.length + ')</i>').join(' · ') + '</p></div>'
+      : '') +
+    (added.length
+      ? '<p class="hint"><strong>New:</strong> ' + added.map(b => esc(b.name)).join(', ') + '</p>'
+      : '') +
+
+    '<div class="section-head sub"><h2>The new plan</h2></div>' +
+    '<div class="stat-lines">' + draft.budgets.filter(b => !b.track).map(b =>
+      line(b.name, fmt(b.amount))).join('') + '</div>' +
+    '<p class="hint">Amounts can be edited in Setup afterwards, one by one.</p>';
+
+  openModal({
+    title: 'Here is the draft',
+    body: body,
+    actions: [
+      { label: 'Back', onClick: () => { setTimeout(replanModal, 0); } },
+      { label: 'Use this plan', kind: 'btn-primary', onClick: () => {
+          applyReplan(draft, withHistory);
+        } }
+    ]
+  });
+}
+
+function applyReplan(draft, withHistory) {
+  /* A category that still holds spending is kept rather than removed, so no
+     entry is ever left pointing at nothing. It loses its budget and its fixed
+     flag, which is what "not in the plan any more" actually means. */
+  const kept = withHistory.map(l => {
+    const b = l.budget;
+    b.amount = 0;
+    b.fixed = false;
+    return b;
+  });
+
+  state.budgets = draft.budgets.filter(b => !b.track)
+    .concat(kept)
+    .concat([trackingBucket(monthKeyOf(new Date()))]);
+
+  state.setup = Object.assign(state.setup || {}, {
+    income: parseFloat(rp.income) || 0,
+    household: rp.household,
+    city: rp.city,
+    commitments: rp.commitments
+      .filter(c => String(c.name || '').trim() && parseFloat(c.amount) > 0)
+      .map(c => ({ name: String(c.name).trim(), amount: parseFloat(c.amount) }))
+  });
+
+  save();
+  renderAll();
+
+  if (withHistory.length) setTimeout(() => recategoriseModal(withHistory), 60);
+  else toast('New plan saved');
+}
+
+/* ---------------- moving the history across ---------------- */
+
+function recategoriseModal(groups) {
+  const targets = state.budgets.filter(b => !groups.some(g => g.budget.id === b.id));
+
+  const body =
+    '<p>These expenses are filed under categories the new plan does not have. ' +
+      'Pick where each group should go, or leave them — nothing is lost either way, ' +
+      'the old categories simply stay with no budget.</p>' +
+    groups.map((g, i) => {
+      const total = g.items.reduce((t, x) => t + (Number(x.amount) || 0), 0);
+      const sample = g.items.slice()
+        .sort((a, b) => (Number(b.amount) || 0) - (Number(a.amount) || 0))
+        .slice(0, 4);
+      return '<div class="rc-group">' +
+        '<div class="rc-head"><b>' + esc(g.budget.name) + '</b>' +
+          '<span>' + g.items.length + (g.items.length === 1 ? ' expense' : ' expenses') +
+          ' · ' + fmt(total) + '</span></div>' +
+        '<div class="rc-items">' + sample.map(x =>
+          '<span>' + esc(x.note || dayLabel(x.date)) + ' ' + fmt(x.amount) + '</span>').join('') +
+          (g.items.length > sample.length
+            ? '<span class="rc-more">and ' + (g.items.length - sample.length) + ' more</span>' : '') +
+        '</div>' +
+        '<label class="rc-move"><span>Move all to</span>' +
+          '<select data-rc="' + i + '"><option value="">Leave them here</option>' +
+            targets.map(t => '<option value="' + esc(t.id) + '">' + esc(t.name) + '</option>').join('') +
+          '</select></label>' +
+      '</div>';
+    }).join('');
+
+  openModal({
+    title: 'Move these expenses?',
+    body: body,
+    actions: [
+      { label: 'Leave them' },
+      { label: 'Move them', kind: 'btn-primary', onClick: () => {
+          let moved = 0;
+          const emptied = [];
+          $$('[data-rc]').forEach(sel => {
+            const to = sel.value;
+            if (!to) return;
+            const g = groups[+sel.dataset.rc];
+            g.items.forEach(x => { x.cat = to; x.ts = Date.now(); moved++; });
+            emptied.push(g.budget.id);
+          });
+          if (!moved) { toast('Nothing selected'); return true; }
+
+          /* a category with nothing left in it has no reason to exist —
+             tombstoned, so the delete survives a sync */
+          emptied.forEach(id => {
+            if (expensesInCat(id).length) return;
+            tombstone(id);
+            state.budgets = state.budgets.filter(b => b.id !== id);
+          });
+
+          save();
+          renderAll();
+          toast(moved + (moved === 1 ? ' expense moved' : ' expenses moved'));
+        } }
+    ]
+  });
 }
 
 /* ============================================================
