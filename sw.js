@@ -1,5 +1,5 @@
 /* Simple app-shell cache. Bump CACHE when you change any file below. */
-const CACHE = 'ebp-v20';
+const CACHE = 'kv-v1';
 const ASSETS = [
   './',
   './index.html',
