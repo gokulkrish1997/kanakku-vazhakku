@@ -1,0 +1,475 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0e10">
+<meta name="description" content="Monthly expense and budget planner">
+<title>Budget</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Budget">
+<meta name="mobile-web-app-capable" content="yes">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<div class="shell">
+
+  <!-- ============ SIDEBAR (desktop) ============ -->
+  <aside class="sidebar">
+    <div class="brand"><span class="brand-mark"></span><span class="brand-name">Budget</span></div>
+    <nav class="sidenav">
+      <button class="snav active" data-view="month"><span class="ico">▤</span>Month</button>
+      <button class="snav" data-view="add"><span class="ico">＋</span>Add</button>
+      <button class="snav" data-view="family"><span class="ico">⇄</span>Family</button>
+      <button class="snav" data-view="insights"><span class="ico">▨</span>Insights</button>
+      <button class="snav" data-view="setup"><span class="ico">⚙</span>Setup</button>
+    </nav>
+    <div class="side-foot" id="sideFoot"></div>
+  </aside>
+
+  <main class="main">
+    <div id="banners" class="banners"></div>
+
+    <!-- ============ MONTH VIEW ============ -->
+    <section class="view" id="view-month">
+      <header class="topbar">
+        <button class="nav-arrow" id="prevMonth" aria-label="Previous month">‹</button>
+        <div class="topbar-title">
+          <button class="month-btn" id="monthPickBtn">
+            <h1 id="monthLabel">—</h1>
+            <span class="cal-ico" aria-hidden="true">▾</span>
+          </button>
+          <span class="badge" id="monthStatus"></span>
+          <input type="month" id="monthPicker" aria-label="Jump to month">
+        </div>
+        <button class="nav-arrow" id="nextMonth" aria-label="Next month">›</button>
+        <button class="topbar-act" id="closeMonthBtn">Close month</button>
+      </header>
+
+      <div class="scroll">
+        <div class="grid">
+          <div class="col">
+            <div class="summary-card">
+              <div class="hero-block">
+                <span class="label" id="leftLabel">Left</span>
+                <strong class="val hero-fig" id="sumLeft">—</strong>
+                <span class="hero-note" id="sumFootLeft">—</span>
+              </div>
+
+              <!-- how much of the month's money is gone, tied to the figure above -->
+              <div class="bar big"><div class="bar-fill" id="sumBar"></div></div>
+
+              <!-- the month rail: one tick per day, tap to filter -->
+              <div class="rail" id="monthRail">
+                <div class="rail-bars" id="railBars"></div>
+                <div class="rail-axis" id="railAxis"></div>
+                <p class="rail-cap" id="railCap"></p>
+              </div>
+
+              <div class="summary-row">
+                <div class="summary-cell">
+                  <span class="label">Income</span>
+                  <strong class="val income" id="sumIncome">—</strong>
+                </div>
+                <div class="summary-cell">
+                  <span class="label">Spent</span>
+                  <strong class="val spent" id="sumSpent">—</strong>
+                </div>
+                <div class="summary-cell">
+                  <span class="label" id="daysLabel">Days left</span>
+                  <strong class="val" id="sumFootRight">—</strong>
+                </div>
+              </div>
+              <div class="family-strip" id="familyStrip" hidden></div>
+            </div>
+
+            <div class="money-card" id="moneyCard" hidden></div>
+
+            <div class="section-head">
+              <h2>Accounts</h2>
+              <div class="head-actions">
+                <button class="link-btn" id="transferBtn">Move money</button>
+                <button class="link-btn" id="setBalancesBtn">Balances</button>
+              </div>
+            </div>
+            <div class="acct-total" id="acctTotal"></div>
+            <div class="acct-grid" id="acctGrid"></div>
+
+            <div class="quick-actions">
+              <button class="btn-secondary" id="fixedBillsBtn">Log fixed bills</button>
+              <button class="btn-secondary" id="addIncomeBtn">Add income</button>
+            </div>
+          </div>
+
+          <div class="col">
+            <div class="section-head">
+              <h2>Categories</h2>
+              <button class="link-btn" id="toggleZero">Show all</button>
+            </div>
+            <div id="catList" class="cat-list"></div>
+          </div>
+
+          <div class="col">
+            <div class="section-head">
+              <h2 id="incomeHead">Income entries</h2>
+            </div>
+            <div id="incomeList" class="entry-list"></div>
+
+            <div class="section-head">
+              <h2 id="expensesHead">Expenses</h2>
+              <div class="head-actions">
+                <button class="link-btn" id="filterBtn">Filter</button>
+                <button class="link-btn" id="seeAllBtn">See all</button>
+              </div>
+            </div>
+            <div class="filter-chip" id="filterChip" hidden></div>
+            <div id="recentList" class="entry-list"></div>
+            <div class="exp-table-wrap" id="expTableWrap"></div>
+          </div>
+        </div>
+        <div class="pad"></div>
+      </div>
+    </section>
+
+    <!-- ============ ADD VIEW ============ -->
+    <section class="view" id="view-add" hidden>
+      <header class="topbar"><div class="topbar-title"><h1>Add expense</h1></div></header>
+      <div class="scroll">
+        <form id="expenseForm" class="add-grid">
+          <div class="add-head">
+            <div class="seg" id="expType" role="tablist">
+              <button type="button" class="seg-btn active" data-type="personal">My expense</button>
+              <button type="button" class="seg-btn" data-type="reimb">Paid for family</button>
+            </div>
+            <p class="hint" id="typeHint">Counts against your monthly budget.</p>
+          </div>
+
+          <div class="add-col form">
+            <label class="field">
+              <span>Amount</span>
+              <input type="number" id="expAmount" inputmode="decimal" step="0.01" min="0" placeholder="0" required>
+            </label>
+
+            <div id="catBlock" class="picker-block">
+              <span class="field-label">Category</span>
+              <div id="catPicker" class="cat-picker"></div>
+            </div>
+            <div id="partyBlock" class="picker-block" hidden>
+              <span class="field-label">Who is this for</span>
+              <div id="partyPicker" class="cat-picker"></div>
+            </div>
+            <input type="hidden" id="expCategory">
+            <input type="hidden" id="expParty">
+          </div>
+
+          <div class="add-col form">
+            <div class="picker-block">
+              <span class="field-label">Paid from</span>
+              <div id="accountPicker" class="cat-picker compact"></div>
+            </div>
+            <input type="hidden" id="expAccount">
+
+            <div class="picker-block">
+              <span class="field-label">How</span>
+              <div id="methodPicker" class="cat-picker compact"></div>
+            </div>
+            <input type="hidden" id="expMethod">
+
+            <div class="field-row">
+              <label class="field">
+                <span>Date</span>
+                <input type="date" id="expDate" required>
+              </label>
+              <div class="field date-quick">
+                <span>&nbsp;</span>
+                <div class="quick-row">
+                  <button type="button" class="chip" data-dayshift="0">Today</button>
+                  <button type="button" class="chip" data-dayshift="-1">Yesterday</button>
+                </div>
+              </div>
+            </div>
+
+            <label class="field">
+              <span>Note <em>(optional)</em></span>
+              <input type="text" id="expNote" maxlength="80" placeholder="e.g. Ponarasu store"
+                     autocomplete="off" autocapitalize="sentences" list="noteList">
+            </label>
+            <datalist id="noteList"></datalist>
+            <div class="suggest-row" id="noteSuggest" hidden></div>
+            <p class="hint filled-note" id="noteFilled" hidden></p>
+          </div>
+
+          <div class="add-foot form">
+            <p class="form-error" id="expError" hidden></p>
+            <button type="submit" class="btn-primary" id="expSubmit">Save expense</button>
+            <button type="button" class="btn-ghost" id="expCancel" hidden>Cancel edit</button>
+          </div>
+        </form>
+      </div>
+    </section>
+
+    <!-- ============ FAMILY VIEW ============ -->
+    <section class="view" id="view-family" hidden>
+      <header class="topbar"><div class="topbar-title"><h1>Family money</h1></div></header>
+      <div class="scroll">
+        <div class="grid">
+          <div class="col">
+            <div class="summary-card">
+              <div class="hero-block">
+                <span class="label">They owe you</span>
+                <div class="hero" id="famOutstanding">—</div>
+              </div>
+              <div class="summary-foot">
+                <span id="famPaidOut">—</span>
+                <span id="famGotBack">—</span>
+              </div>
+            </div>
+
+            <div class="quick-actions">
+              <button class="btn-primary" id="addRepayBtn">Record money received</button>
+              <button class="btn-secondary" id="settleBtn">Settle up</button>
+            </div>
+
+            <div class="section-head" id="betweenHead" hidden>
+              <h2>Between us</h2>
+              <span class="link-btn" id="betweenMonth"></span>
+            </div>
+            <div class="money-card" id="betweenCard" hidden></div>
+
+            <div class="section-head"><h2>Family — by person</h2></div>
+            <div id="partyList" class="cat-list"></div>
+          </div>
+
+          <div class="col">
+            <div class="section-head">
+              <h2>Ledger</h2>
+              <button class="link-btn" id="famFilterBtn">All people</button>
+            </div>
+            <div id="famLedger" class="entry-list"></div>
+          </div>
+        </div>
+        <div class="pad"></div>
+      </div>
+    </section>
+
+    <!-- ============ INSIGHTS VIEW ============ -->
+    <section class="view" id="view-insights" hidden>
+      <header class="topbar">
+        <button class="nav-arrow" id="insPrev" aria-label="Previous month">‹</button>
+        <div class="topbar-title">
+          <h1>Insights</h1>
+          <span class="badge" id="insMonth"></span>
+        </div>
+        <button class="nav-arrow" id="insNext" aria-label="Next month">›</button>
+      </header>
+      <div class="scroll">
+        <div class="search-wrap">
+          <input type="search" id="searchBox" placeholder="Search all expenses — note, category, person, amount" aria-label="Search expenses">
+          <button class="link-btn" id="searchClear" hidden>Clear</button>
+        </div>
+        <div id="searchResults" hidden>
+          <div class="section-head"><h2 id="searchCount">Results</h2></div>
+          <div id="searchList" class="entry-list"></div>
+          <div class="pad"></div>
+        </div>
+
+        <div class="stat-strip" id="statStrip"></div>
+
+        <div class="grid" id="insightsGrid">
+          <div class="col">
+            <div class="tile wide" id="unexpectedTile" hidden>
+              <span class="label">Unexpected spending</span>
+              <strong id="unexpectedAmt">—</strong>
+              <span class="sub" id="unexpectedSub"></span>
+            </div>
+
+            <figure class="chart-card">
+              <figcaption>
+                <h2>Income vs spending</h2>
+                <p class="chart-sub">Last 6 months. <span class="swatch s-income"></span>Income
+                  <span class="swatch s-spent"></span>Spent</p>
+              </figcaption>
+              <div id="chartTrend" class="chart"></div>
+            </figure>
+
+            <figure class="chart-card">
+              <figcaption>
+                <h2>Where it went</h2>
+                <p class="chart-sub" id="catChartSub">This month, by category</p>
+              </figcaption>
+              <div id="chartCats" class="chart"></div>
+            </figure>
+
+            <figure class="chart-card">
+              <figcaption>
+                <h2>Day by day</h2>
+                <p class="chart-sub" id="dailySub">Every day this month</p>
+              </figcaption>
+              <div id="chartDaily" class="chart"></div>
+            </figure>
+
+            <figure class="chart-card" id="compareCard">
+              <figcaption>
+                <h2>Against last month</h2>
+                <p class="chart-sub" id="compareSub">What changed, biggest first</p>
+              </figcaption>
+              <div id="chartCompare" class="chart"></div>
+            </figure>
+          </div>
+
+          <div class="col">
+            <figure class="chart-card">
+              <figcaption>
+                <h2>Paid from</h2>
+                <p class="chart-sub">This month, by account</p>
+              </figcaption>
+              <div id="chartAccounts" class="chart"></div>
+            </figure>
+
+            <figure class="chart-card">
+              <figcaption>
+                <h2>How you paid</h2>
+                <p class="chart-sub">This month, by payment method</p>
+              </figcaption>
+              <div id="chartMethods" class="chart"></div>
+            </figure>
+
+            <figure class="chart-card" id="placesCard" hidden>
+              <figcaption>
+                <h2>Places you go back to</h2>
+                <p class="chart-sub" id="placesSub">From your notes, last 6 months</p>
+              </figcaption>
+              <div id="chartPlaces" class="chart"></div>
+            </figure>
+
+            <figure class="chart-card" id="peopleCard" hidden>
+              <figcaption>
+                <h2>Who spent it</h2>
+                <p class="chart-sub" id="peopleSub">This month, by person</p>
+              </figcaption>
+              <div id="chartPeople" class="chart"></div>
+            </figure>
+
+            <div class="section-head" id="biggestHead" hidden>
+              <h2>Biggest single expenses</h2>
+              <span class="link-btn" id="biggestSub"></span>
+            </div>
+            <div id="biggestList" class="entry-list"></div>
+
+            <div class="tiles">
+              <div class="tile">
+                <span class="label">Months closed</span>
+                <strong id="histCount">—</strong>
+              </div>
+              <div class="tile">
+                <span class="label">Total saved</span>
+                <strong id="histSaved">—</strong>
+              </div>
+            </div>
+
+            <div class="section-head"><h2>All months</h2></div>
+            <div id="historyList" class="entry-list"></div>
+          </div>
+        </div>
+        <div class="pad"></div>
+      </div>
+    </section>
+
+    <!-- ============ SETUP VIEW ============ -->
+    <section class="view" id="view-setup" hidden>
+      <header class="topbar"><div class="topbar-title"><h1>Setup</h1></div></header>
+      <div class="scroll">
+        <div class="grid">
+          <div class="col">
+            <div class="section-head">
+              <h2>Budget plan</h2>
+              <button class="link-btn" id="addCatBtn">+ Category</button>
+            </div>
+            <p class="hint" id="planSummary"></p>
+            <div id="budgetList" class="budget-list"></div>
+
+            <div class="section-head"><h2>Usual salary</h2></div>
+            <p class="hint">Only a convenience: the Add income box opens with this figure already
+              typed in, so you can accept it or change it. It is not used in any calculation.</p>
+            <label class="field">
+              <span>Amount to pre-fill</span>
+              <input type="number" id="defaultIncome" inputmode="decimal" step="1" min="0">
+            </label>
+          </div>
+
+          <div class="col">
+            <div class="section-head">
+              <h2>Accounts</h2>
+              <button class="link-btn" id="addAccountBtn">+ Add</button>
+            </div>
+            <div id="accountList" class="budget-list"></div>
+
+            <div class="section-head">
+              <h2>Payment methods</h2>
+              <button class="link-btn" id="addMethodBtn">+ Add</button>
+            </div>
+            <div id="methodList" class="budget-list"></div>
+
+            <div class="section-head">
+              <h2>Family &amp; properties</h2>
+              <button class="link-btn" id="addPartyBtn">+ Add</button>
+            </div>
+            <div id="partySetupList" class="budget-list"></div>
+
+            <div class="section-head"><h2>Data</h2></div>
+            <p class="hint" id="storageNote">Saved in this browser only. Back up regularly — clearing site data wipes it.</p>
+            <div class="btn-grid">
+              <button class="btn-secondary" id="backupBtn">Backup (JSON)</button>
+              <button class="btn-secondary" id="restoreBtn">Restore</button>
+              <button class="btn-secondary" id="csvBtn">Export CSV</button>
+              <button class="btn-danger" id="wipeBtn">Erase all</button>
+            </div>
+            <p class="hint" id="lastBackup"></p>
+            <!-- no accept filter: Android and WhatsApp hand .json over as
+                 application/octet-stream, and a filter hides the file -->
+            <input type="file" id="restoreFile" hidden>
+
+            <div class="section-head"><h2>Google Drive sync</h2></div>
+            <p class="hint">Optional. Keeps one private file in your Drive so your laptop and phone share the same data. Needs a one-time Google client ID — see the README.</p>
+            <div id="driveBox"></div>
+          </div>
+        </div>
+        <div class="pad"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- where you are in the run of five sections -->
+  <nav class="deck-nav" id="deckNav" aria-label="Sections"></nav>
+
+  <!-- ============ BOTTOM NAV (mobile) ============ -->
+  <nav class="tabbar">
+    <button class="tab active" data-view="month"><span class="ico">▤</span>Month</button>
+    <button class="tab" data-view="add"><span class="ico">＋</span>Add</button>
+    <button class="tab" data-view="family"><span class="ico">⇄</span>Family</button>
+    <button class="tab" data-view="insights"><span class="ico">▨</span>Insights</button>
+    <button class="tab" data-view="setup"><span class="ico">⚙</span>Setup</button>
+  </nav>
+</div>
+
+<!-- ============ MODAL ============ -->
+<div class="modal-backdrop" id="modal" hidden>
+  <div class="modal" role="dialog" aria-modal="true">
+    <h3 id="modalTitle"></h3>
+    <div id="modalBody"></div>
+    <div class="modal-actions" id="modalActions"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+<div class="tip" id="tip" hidden></div>
+
+<script src="charts.js"></script>
+<script src="drive.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
