@@ -12,13 +12,36 @@ const SCHEMA = 2;
 const $  = (sel, root) => (root || document).querySelector(sel);
 const $$ = (sel, root) => Array.prototype.slice.call((root || document).querySelectorAll(sel));
 
-const money = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 });
-const moneyExact = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0, maximumFractionDigits: 2 });
+/* Currency and locale are the user's, not the author's. These are rebuilt
+   by setCurrency() once state is loaded; the defaults only cover the
+   moment before that. */
+let CUR = { code: 'INR', locale: 'en-IN' };
+let money, moneyExact, curSym;
+function buildFormatters() {
+  const opt = { style: 'currency', currency: CUR.code };
+  try {
+    money = new Intl.NumberFormat(CUR.locale, Object.assign({ maximumFractionDigits: 0 }, opt));
+    moneyExact = new Intl.NumberFormat(CUR.locale,
+      Object.assign({ minimumFractionDigits: 0, maximumFractionDigits: 2 }, opt));
+  } catch (e) {
+    // an unknown code would throw on every render — fall back rather than break
+    CUR = { code: 'INR', locale: 'en-IN' };
+    money = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 });
+    moneyExact = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', minimumFractionDigits: 0, maximumFractionDigits: 2 });
+  }
+  const part = money.formatToParts(1).filter(x => x.type === 'currency')[0];
+  curSym = part ? part.value : CUR.code;
+}
+buildFormatters();
+function setCurrency(code, locale) {
+  CUR = { code: code || 'INR', locale: locale || 'en-IN' };
+  buildFormatters();
+}
 const fmt  = n => money.format(Math.round(n || 0));
 const fmtx = n => moneyExact.format(n || 0);
-/* the rupee mark is a unit, not part of the number — split so it can be
+/* the currency mark is a unit, not part of the number — split so it can be
    set smaller and quieter, which is what makes columns of money line up */
-const rs = s => String(s).replace('₹', '<span class="rs">₹</span>');
+const rs = s => String(s).split(curSym).join('<span class="rs">' + curSym + '</span>');
 const fmtH  = n => rs(fmt(n));
 const fmtxH = n => rs(fmtx(n));
 
@@ -41,93 +64,170 @@ function monthDiff(a, b) {
 function daysInMonth(key) { const d = parseMonth(key); return new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate(); }
 function monthLabel(key, long) {
   const d = parseMonth(key);
-  return d.toLocaleDateString('en-IN', { month: long ? 'long' : 'short', year: 'numeric' });
+  return d.toLocaleDateString(CUR.locale, { month: long ? 'long' : 'short', year: 'numeric' });
 }
 function monthShortLabel(key) {
   const d = parseMonth(key);
-  return d.toLocaleDateString('en-IN', { month: 'short' });
+  return d.toLocaleDateString(CUR.locale, { month: 'short' });
 }
 function dayLabel(s) {
   const p = String(s).split('-');
   const d = new Date(+p[0], +p[1] - 1, +p[2]);
-  return d.toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' });
+  return d.toLocaleDateString(CUR.locale, { weekday: 'short', day: 'numeric', month: 'short' });
 }
 /* inside a month's own table the month is a given — weekday and date carry it,
    and the weekday is what tells a Sunday market run from a Tuesday one */
 function shortDay(s) {
   const p = String(s).split('-');
   const d = new Date(+p[0], +p[1] - 1, +p[2]);
-  return d.toLocaleDateString('en-IN', { weekday: 'short' }) + ' ' + (+p[2]);
+  return d.toLocaleDateString(CUR.locale, { weekday: 'short' }) + ' ' + (+p[2]);
 }
 
-/* ---------------- defaults ----------------
-   Default ids are derived from the name, not random. Two devices that
-   both start fresh then sync must agree that their "Rent" is the same
-   Rent — with random ids the merge saw two of everything. */
+/* ---------------- ids ----------------
+   Ids are derived from the name, not random. Two devices that both start
+   fresh then sync must agree that their "Groceries" is the same
+   Groceries — with random ids the merge saw two of everything. */
 const slugId = (prefix, name) =>
   prefix + ':' + String(name).toLowerCase().replace(/[^a-z0-9]+/g, '');
 
-function defaultBudgets(anchor) {
-  const M = (name, amount, every, fixed) => ({
-    id: slugId('cat', name), name: name, amount: amount, everyMonths: every || 1,
-    anchor: anchor, fixed: !!fixed, track: false
-  });
-  const list = [
-    M('Rent', 18000, 1, true),
-    M('Share market', 11000, 1, true),
-    M('Food & entertainment', 5000),
-    M('Grocery', 3000),
-    M('Non-veg', 3000),
-    M('Fruits', 3000),
-    M('Vegetables', 2000),
-    M('Petrol', 2000),
-    M('Nuts', 2000),
-    M('Medicine', 1000),
-    M('Neyveli wifi', 1000, 1, true),
-    M('Milk', 700, 1, true),
-    M('OTT', 300, 1, true),
-    M('EB (electricity)', 1500, 2, true),
-    M('Wifi', 3500, 3, true)
-  ];
-  // no budget on purpose — it exists to be measured, not to be met
-  const unexpected = M('Unexpected', 0);
-  unexpected.track = true;
-  list.push(unexpected);
+/* ---------------- starter data ----------------
+   None of this is applied on its own. A fresh install starts genuinely
+   empty and first-run setup fills it: either suggestBudgets() drafts a
+   plan from what the user tells us, or they pick a pack to edit, or they
+   start blank and name every category themselves. */
+
+/* Weights are shares of what is left AFTER fixed commitments, not shares
+   of income. `people` and `city` say how each share shifts for a bigger
+   household or a costlier place — they move the mix, not the total, since
+   the total is already decided by what someone earns and owes. */
+const CAT_LIBRARY = [
+  { name: 'Groceries',           w: 26, people: 0.55, city: [1.00, 0.98, 0.95], simple: true },
+  { name: 'Eating out',          w: 13, people: 0.20, city: [1.18, 0.95, 0.78], simple: true },
+  { name: 'Transport & fuel',    w: 14, people: 0.25, city: [1.15, 0.96, 0.85], simple: true },
+  { name: 'Electricity & gas',   w: 10, people: 0.35, city: [1.05, 1.00, 0.95], simple: true },
+  { name: 'Phone & internet',    w:  6, people: 0.20, city: [1.05, 1.00, 0.95] },
+  { name: 'Health & medicine',   w:  7, people: 0.50, city: [1.05, 1.00, 0.95] },
+  { name: 'Clothes & shopping',  w:  9, people: 0.35, city: [1.10, 0.97, 0.85] },
+  { name: 'Household & repairs', w:  6, people: 0.35, city: [1.05, 1.00, 0.95] },
+  { name: 'Personal care',       w:  5, people: 0.40, city: [1.05, 1.00, 0.95] },
+  { name: 'Subscriptions',       w:  3, people: 0.10, city: [1.00, 1.00, 1.00] }
+];
+
+const CITY_TIERS = [
+  { id: 'metro', name: 'Big city',        note: 'Rent and daily costs run high', i: 0 },
+  { id: 'city',  name: 'Mid-size city',   note: 'Somewhere in between', i: 1 },
+  { id: 'town',  name: 'Town or village', note: 'Lower rents, cheaper day to day', i: 2 }
+];
+
+/* round to a figure a person would actually write down */
+function roundMoney(n) {
+  if (!(n > 0)) return 0;
+  const step = n >= 5000 ? 500 : n >= 1000 ? 100 : n >= 300 ? 50 : 10;
+  return Math.max(step, Math.round(n / step) * step);
+}
+
+const mkCat = (name, amount, anchor, fixed) => ({
+  id: slugId('cat', name), name: String(name).trim(),
+  amount: Math.max(0, Math.round(amount) || 0),
+  everyMonths: 1, anchor: anchor, fixed: !!fixed, track: false
+});
+
+/* no budget on purpose — it exists to be measured, not to be met */
+const trackingBucket = anchor => ({
+  id: slugId('cat', 'Unexpected'), name: 'Unexpected', amount: 0,
+  everyMonths: 1, anchor: anchor, fixed: false, track: true
+});
+
+/* Turn "I earn this, I owe these, we are this many, we live here" into a
+   first draft of a month. A draft on purpose: reviewBudgets() corrects it
+   later from what actually happened, which beats any table of averages. */
+function suggestBudgets(opts, anchor) {
+  const income = Math.max(0, Number(opts.income) || 0);
+  const household = Math.min(12, Math.max(1, parseInt(opts.household, 10) || 1));
+  const tier = CITY_TIERS.filter(t => t.id === opts.city)[0] || CITY_TIERS[1];
+
+  const commitments = (opts.commitments || [])
+    .filter(c => c && String(c.name || '').trim() && Number(c.amount) > 0)
+    .map(c => ({ name: String(c.name).trim(), amount: Math.round(Number(c.amount)) }));
+  const fixedTotal = commitments.reduce((t, c) => t + c.amount, 0);
+
+  const left = Math.max(0, income - fixedTotal);
+  /* Plan four fifths of what is left and let the rest be the saving. There
+     is no savings category on purpose — money not spent simply carries into
+     next month, and that carry IS the saving. */
+  const spendable = left * 0.8;
+
+  const pf = 1 + 0.5 * (household - 1);   // a second person costs about half a first
+  const rows = CAT_LIBRARY.map(c => ({
+    name: c.name, weight: c.w * (1 + c.people * (pf - 1)) * c.city[tier.i]
+  }));
+  const totalWeight = rows.reduce((t, r) => t + r.weight, 0) || 1;
+
+  const budgets = commitments.map(c => mkCat(c.name, c.amount, anchor, true));
+  rows.forEach(r => budgets.push(mkCat(r.name, roundMoney(spendable * r.weight / totalWeight), anchor)));
+  budgets.push(trackingBucket(anchor));
+
+  const planned = budgets.reduce((t, b) => t + b.amount, 0);
+  return {
+    budgets: budgets,
+    income: income,
+    commitments: fixedTotal,
+    planned: planned,
+    saving: income - planned,      // negative means the plan does not fit
+    tier: tier, household: household
+  };
+}
+
+/* the hand-built route: a list to edit rather than a plan to accept */
+function starterPack(which, anchor) {
+  if (which === 'blank') return [trackingBucket(anchor)];
+  const pick = which === 'simple' ? CAT_LIBRARY.filter(c => c.simple) : CAT_LIBRARY;
+  const list = pick.map(c => mkCat(c.name, 0, anchor));
+  list.push(trackingBucket(anchor));
   return list;
 }
-const defaultAccounts = () => [
-  { id: slugId('acc', 'SBI account'), name: 'SBI account', type: 'bank' },
-  { id: slugId('acc', 'Axis account'), name: 'Axis account', type: 'bank' },
-  { id: slugId('acc', 'PhonePe credit card'), name: 'PhonePe credit card', type: 'card', billDay: 17, dueDay: 6 },
-  { id: slugId('acc', 'Cash'), name: 'Cash', type: 'cash' }
-];
-const defaultMethods = () => ['PhonePe', 'GPay', 'Paytm', 'Card', 'Cash', 'Net banking']
-  .map(n => ({ id: slugId('met', n), name: n }));
-const defaultParties = () => ['Father', 'Mother', 'Family property']
-  .map(n => ({ id: slugId('par', n), name: n }));
 
-function defaultPeople() {
-  return [
-    { id: slugId('who', 'Me'), name: 'Me', share: 50 },
-    { id: slugId('who', 'Wife'), name: 'Wife', share: 50 }
-  ];
+/* Paying habits are regional. Offer what fits, let them delete the rest. */
+function starterMethods(code) {
+  const base = ['Cash', 'Card', 'Bank transfer'];
+  const extra = code === 'INR' ? ['UPI', 'Net banking'] : ['Direct debit'];
+  return base.concat(extra).map(n => ({ id: slugId('met', n), name: n }));
 }
 
+const CURRENCIES = [
+  { code: 'INR', locale: 'en-IN', name: 'Indian rupee' },
+  { code: 'USD', locale: 'en-US', name: 'US dollar' },
+  { code: 'EUR', locale: 'de-DE', name: 'Euro' },
+  { code: 'GBP', locale: 'en-GB', name: 'British pound' },
+  { code: 'AED', locale: 'en-AE', name: 'UAE dirham' },
+  { code: 'SGD', locale: 'en-SG', name: 'Singapore dollar' },
+  { code: 'AUD', locale: 'en-AU', name: 'Australian dollar' },
+  { code: 'CAD', locale: 'en-CA', name: 'Canadian dollar' },
+  { code: 'MYR', locale: 'en-MY', name: 'Malaysian ringgit' },
+  { code: 'LKR', locale: 'en-LK', name: 'Sri Lankan rupee' }
+];
+
+/* A fresh install owns nothing and knows nothing. `setup.done` is what
+   stands between this and the app: until it is true, the wizard runs. The
+   lone person in `people` keeps the split code honest without asking
+   anybody to name their household on day one. */
 function defaultState() {
-  const key = monthKeyOf(new Date());
-  const people = defaultPeople();
+  const me = { id: slugId('who', 'Me'), name: 'Me', share: 100 };
   return {
     v: SCHEMA,
+    setup: { done: false, city: '', household: 1, income: 0, commitments: [] },
+    currency: { code: 'INR', locale: 'en-IN' },
+    modules: { lending: false, split: false },
     defaultIncome: 0,
     lastBackup: null,
     updatedAt: new Date().toISOString(),
     dismissed: {},
-    budgets: defaultBudgets(key),
-    accounts: defaultAccounts(),
-    methods: defaultMethods(),
-    parties: defaultParties(),
-    people: people,
-    me: people[0].id,              // who is using THIS device
+    budgets: [],
+    accounts: [],
+    methods: [],
+    parties: [],
+    people: [me],
+    me: me.id,
     savingsAdjust: [],             // money moved in/out of savings outside the app
     deleted: {},                   // tombstones, so a delete survives a merge
     drive: { clientId: '', fileId: null, lastSync: null, syncedAt: null },
@@ -226,6 +326,8 @@ function dedupeConfig(s) {
 let pendingDedupeNotice = 0;      // set during migrate, reported once after boot
 let loadFailure = '';             // set by load() when saved data could not be opened
 let state = load();
+/* every figure on screen is formatted in the user's own currency */
+setCurrency(state.currency.code, state.currency.locale);
 let viewMonth = monthKeyOf(new Date());
 let showAllCats = false;
 let editingExpenseId = null;
@@ -272,17 +374,42 @@ function migrate(s) {
   if (!s || typeof s !== 'object') return defaultState();
   const base = defaultState();
 
+  /* An install that predates first-run setup already has its categories
+     and accounts, so there is nothing left to ask it. Only a genuinely
+     empty state gets the wizard. */
+  if (!s.setup || typeof s.setup !== 'object') {
+    const lived = (Array.isArray(s.budgets) && s.budgets.length) ||
+                  (Array.isArray(s.accounts) && s.accounts.length) ||
+                  (s.months && Object.keys(s.months).length);
+    s.setup = { done: !!lived, city: '', household: 1, income: 0, commitments: [] };
+  }
+  s.setup.done = !!s.setup.done;
+  s.setup.household = Math.min(12, Math.max(1, parseInt(s.setup.household, 10) || 1));
+  if (!Array.isArray(s.setup.commitments)) s.setup.commitments = [];
+
+  if (!s.currency || !s.currency.code) s.currency = base.currency;
+  if (!s.modules || typeof s.modules !== 'object') s.modules = {};
+  /* an upgrade that already tracks money lent to family keeps that tab */
+  if (typeof s.modules.lending !== 'boolean')
+    s.modules.lending = !!(Array.isArray(s.parties) && s.parties.length);
+  if (typeof s.modules.split !== 'boolean')
+    s.modules.split = !!(Array.isArray(s.people) && s.people.length > 1);
+
   if (!Array.isArray(s.budgets) || !s.budgets.length) s.budgets = base.budgets;
   s.budgets.forEach(b => {
     if (!b.id) b.id = uid();
     b.everyMonths = Math.max(1, parseInt(b.everyMonths, 10) || 1);
     b.amount = Number(b.amount) || 0;
     if (!b.anchor) b.anchor = monthKeyOf(new Date());
-    if (typeof b.fixed !== 'boolean') b.fixed = b.everyMonths > 1 || /rent|share|ott|wifi|eb/i.test(b.name);
+    if (typeof b.fixed !== 'boolean') b.fixed = b.everyMonths > 1 ||
+      /rent|emi|loan|insurance|wifi|internet|broadband|subscription|electricity/i.test(b.name);
     if (typeof b.track !== 'boolean') b.track = false;
   });
-  // every upgrade gets the tracking-only bucket, once
-  if (!s.budgets.some(b => b.track) && !s.budgets.some(b => /^unexpected$/i.test(b.name))) {
+  // every upgrade gets the tracking-only bucket, once — but a fresh
+  // install has no categories at all until setup runs, and one lone
+  // bucket would look like a half-built list
+  if (s.budgets.length && !s.budgets.some(b => b.track) &&
+      !s.budgets.some(b => /^unexpected$/i.test(b.name))) {
     s.budgets.push({ id: uid(), name: 'Unexpected', amount: 0, everyMonths: 1,
                      anchor: monthKeyOf(new Date()), fixed: false, track: true });
   }
@@ -291,7 +418,7 @@ function migrate(s) {
   if (!Array.isArray(s.methods) || !s.methods.length) s.methods = base.methods;
   if (!Array.isArray(s.parties) || !s.parties.length) s.parties = base.parties;
   if (!Array.isArray(s.people) || !s.people.length) s.people = base.people;
-  if (!s.me || !byId(s.people, s.me)) s.me = s.people[0].id;
+  if (!s.me || !byId(s.people, s.me)) s.me = s.people.length ? s.people[0].id : '';
   if (!Array.isArray(s.savingsAdjust)) s.savingsAdjust = [];
   if (!s.deleted || typeof s.deleted !== 'object') s.deleted = {};
 
@@ -2683,7 +2810,7 @@ function renderSetup() {
 
   $('#defaultIncome').value = state.defaultIncome || '';
   $('#lastBackup').textContent = state.lastBackup
-    ? 'Last backup: ' + new Date(state.lastBackup).toLocaleString('en-IN')
+    ? 'Last backup: ' + new Date(state.lastBackup).toLocaleString(CUR.locale)
     : 'No backup taken yet.';
   renderDriveBox();
 }
@@ -2845,7 +2972,7 @@ let budgetTimer = null;
 function commitBudget(inp, redraw) {
   const b = budgetById(inp.dataset.amt);
   if (!b) return;
-  const raw = String(inp.value).replace(/[,\s₹]/g, '');
+  const raw = String(inp.value).replace(/[,\s]/g, '').split(curSym).join('');
   if (raw === '') return;                      // an empty box is mid-edit, not zero
   const n = parseFloat(raw);
   if (!isFinite(n) || n < 0) return;
@@ -3344,12 +3471,12 @@ function renderDriveBox() {
       ? '<div class="btn-grid"><button class="btn-secondary" id="driveBackupNow">Back up now</button>' +
         '<button class="btn-secondary" id="driveRestore">Restore from Drive</button></div>' +
         '<p class="hint">' + (d.backupAt
-          ? 'Backed up ' + new Date(d.backupAt).toLocaleString('en-IN')
+          ? 'Backed up ' + new Date(d.backupAt).toLocaleString(CUR.locale)
           : 'Not backed up yet.') + '</p>'
       : '') +
     '<p class="hint"><span id="syncStatus"></span>' +
       (syncNeedsSignIn ? '<strong>Auto-sync needs you to sign in again — tap Sync now.</strong><br>' : '') +
-      (d.syncedAt ? 'Last synced ' + new Date(d.syncedAt).toLocaleString('en-IN') : 'Not synced yet.') + '<br>' +
+      (d.syncedAt ? 'Last synced ' + new Date(d.syncedAt).toLocaleString(CUR.locale) : 'Not synced yet.') + '<br>' +
       'Using <code>' + esc(tail) + '</code>' +
       ' · <span class="link-inline" id="driveForget">forget this ID</span></p>';
   $('#driveSync').addEventListener('click', driveSync);
