@@ -1,0 +1,71 @@
+<!doctype html><meta charset="utf-8">
+<style>html,body{margin:0;background:#000}iframe{border:0;display:block}#log{color:#8f8;font:12px monospace;white-space:pre}</style>
+<iframe id="f" src="/index.html" width="390" height="844"></iframe>
+<div id="log">running…</div>
+<script>
+const f = document.getElementById('f'), log = [];
+const say = m => { log.push(m); document.getElementById('log').textContent = log.join('\n'); };
+const stop = +(new URLSearchParams(location.search).get('stop') || 99);
+
+f.onload = () => setTimeout(async () => {
+  const d = f.contentDocument;
+  f.contentWindow.addEventListener('error', ev => say('JS ERROR: ' + ev.message));
+  const ce = f.contentWindow.console.error;
+  f.contentWindow.console.error = function () { say('console.error: ' + [].join.call(arguments, ' ')); ce.apply(this, arguments); };
+  const $ = s => d.querySelector(s);
+  const set = (el, v) => {
+    const proto = el.tagName === 'INPUT' ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, v);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+  const next = async () => { $('#wizNext').click(); await wait(200); };
+  const head = () => (($('.wiz-h') || {}).textContent || '').slice(0, 34);
+
+  try {
+    say('0 ' + head());                       if (stop === 0) return;
+    await next();                             // currency -> accounts
+    say('1 ' + head());
+    set($('.wiz-acc-name'), 'SBI account');
+    set($('.wiz-acc-open'), '40000');
+    $('#wizAddAcc').click(); await wait(180);
+    const rows = d.querySelectorAll('.wiz-acc');
+    rows[1].querySelector('[data-type="card"]').click(); await wait(180);
+    const r2 = d.querySelectorAll('.wiz-acc')[1];
+    set(r2.querySelector('.wiz-acc-name'), 'Credit card');
+    set(r2.querySelector('.wiz-acc-open'), '5000');
+    if (stop === 1) return;
+    await next();
+    say('2 ' + head() + ' | methods=' + d.querySelectorAll('#wizMeths .sel').length);
+    if (stop === 2) return;
+    await next();
+    say('3 ' + head());
+    set($('#wizIncome'), '60000');
+    set($('.wiz-com-name'), 'Rent');
+    set($('.wiz-com-amt'), '18000');
+    $('[data-house="2"]').click(); await wait(160);
+    $('[data-city="metro"]').click(); await wait(160);
+    if (stop === 3) return;
+    await next();
+    say('4 ' + head() + ' | cats=' + d.querySelectorAll('.wiz-cat[data-cat]').length);
+    if (stop === 4) return;
+    await next();
+    say('5 ' + head());
+    $('#wizLend').click(); await wait(120);
+    if (stop === 5) return;
+    await next(); await wait(500);
+    const st = JSON.parse(f.contentWindow.localStorage.getItem('ebp.state.v1'));
+    say('--- finished ---');
+    say('setup.done   ' + st.setup.done);
+    say('accounts     ' + st.accounts.map(a => a.name + '(' + a.type + ' ' + a.opening + ')').join(', '));
+    say('methods      ' + st.methods.map(m => m.name).join(', '));
+    say('budgets      ' + st.budgets.length + ' -> ' + st.budgets.map(b => b.name + ':' + b.amount).join(', '));
+    say('lending      ' + st.modules.lending + '  parties=' + st.parties.map(p => p.name).join(','));
+    say('currency     ' + st.currency.code);
+    say('wizard gone  ' + $('#wizard').hidden);
+    say('family tab   ' + (d.querySelector('.tab[data-view="family"]').hidden ? 'hidden' : 'shown'));
+    say('view         ' + d.querySelector('.view:not([hidden])').id);
+  } catch (e) { say('ERROR ' + e.message + '\n' + e.stack); }
+}, 700);
+</script>

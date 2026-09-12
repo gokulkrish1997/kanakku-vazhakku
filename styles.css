@@ -733,3 +733,136 @@ input[type="date"], input[type="month"] { color-scheme: dark; }
   .exp-table col.c-by { width: 10%; }
   .exp-table col.c-amt { width: 15%; }
 }
+
+/* ============================================================
+   FIRST RUN
+
+   A full-screen takeover, not a modal. Setup is the only thing
+   happening, so it gets the whole viewport and the app behind it
+   stays still. One column, generous measure, and the same copper
+   for every chosen thing — so the rules learned here still hold
+   once the wizard is gone.
+   ============================================================ */
+.wiz {
+  position: fixed; inset: 0; z-index: 60;
+  background: var(--ground);
+  display: flex; align-items: stretch; justify-content: center;
+}
+body.wiz-on { overflow: hidden; }
+
+.wiz-inner {
+  width: min(560px, 100%);
+  display: flex; flex-direction: column;
+  padding: calc(var(--safe-t) + 18px) 20px calc(var(--safe-b) + 18px);
+}
+
+.wiz-head { flex: 0 0 auto; padding-bottom: 20px; }
+.wiz-dots { display: flex; gap: 6px; }
+.wiz-dot {
+  height: 3px; flex: 1; border-radius: 2px;
+  background: var(--track);
+  transition: background .3s var(--ease);
+}
+.wiz-dot.past { background: var(--accent-soft); }
+.wiz-dot.on { background: var(--accent); }
+
+.wiz-body {
+  flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding-bottom: 8px;
+}
+
+.wiz-h {
+  margin: 0 0 10px; font-size: 27px; line-height: 1.2;
+  font-weight: 600; letter-spacing: -.02em;
+}
+.wiz-p { margin: 0 0 22px; color: var(--text-dim); font-size: 15px; }
+
+.wiz-promise {
+  border-left: 2px solid var(--accent);
+  background: var(--panel);
+  padding: 14px 16px; margin: 0 0 24px; border-radius: 0 var(--r-ctl) var(--r-ctl) 0;
+}
+.wiz-promise b { display: block; margin-bottom: 4px; font-size: 14px; }
+.wiz-promise p { margin: 0; color: var(--text-dim); font-size: 13.5px; line-height: 1.5; }
+
+.wiz-warn {
+  border-left: 2px solid var(--warn);
+  background: var(--panel);
+  padding: 14px 16px; margin: 0 0 18px; border-radius: 0 var(--r-ctl) var(--r-ctl) 0;
+}
+.wiz-warn b { display: block; margin-bottom: 4px; color: var(--warn); font-size: 14px; }
+.wiz-warn p { margin: 0; color: var(--text-dim); font-size: 13.5px; line-height: 1.5; }
+
+.wiz-field { margin: 0 0 22px; }
+.wiz-field > .field-label { display: block; margin: 0 0 9px; }
+.wiz-field .hint.tight { margin: -4px 0 10px; }
+
+.wiz-chips { display: flex; flex-wrap: wrap; gap: 7px; }
+.wiz-chips.tight { gap: 5px; margin-bottom: 10px; }
+.wiz-chips .cat-chip.sm { padding: 7px 13px; font-size: 13px; }
+
+.wiz-row { display: flex; gap: 8px; align-items: center; margin-bottom: 8px; }
+.wiz-row input[type="text"] { flex: 1 1 auto; min-width: 0; }
+.wiz-row input[type="number"] { flex: 0 0 108px; width: 108px; min-width: 0; }
+.wiz-row input {
+  background: var(--panel); border: 1px solid var(--line); color: var(--text);
+  border-radius: var(--r-ctl); padding: 11px 12px; font: inherit; font-size: 15px;
+}
+.wiz-row input:focus { outline: none; border-color: var(--accent); }
+.wiz-row input[type="number"] { font-family: var(--fig); text-align: right; }
+
+.wiz-add {
+  margin: 2px 0 0; font-size: 13.5px; padding: 8px 0;
+  color: var(--accent); background: none; border: 0; cursor: pointer;
+}
+.wiz-add:hover { color: var(--accent-ink); }
+
+.wiz-acc {
+  background: var(--panel); border-radius: var(--radius);
+  padding: 14px; margin-bottom: 10px;
+}
+.wiz-acc .field { margin: 0; }
+.wiz-acc .wiz-row { margin-bottom: 10px; }
+
+.wiz-modes { display: grid; gap: 8px; grid-template-columns: 1fr 1fr; margin-bottom: 22px; }
+.wiz-modes.col { grid-template-columns: 1fr; }
+.wiz-mode {
+  text-align: left; background: var(--panel); color: var(--text);
+  border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 14px; cursor: pointer; font: inherit;
+  transition: border-color .18s var(--ease), background .18s var(--ease);
+}
+.wiz-mode.wide { width: 100%; }
+.wiz-mode b { display: block; font-size: 14.5px; margin-bottom: 3px; }
+.wiz-mode span { display: block; color: var(--text-dim); font-size: 13px; line-height: 1.45; }
+.wiz-mode:hover { border-color: var(--axis); }
+.wiz-mode.sel { border-color: var(--accent); background: var(--accent-soft); }
+.wiz-mode.sel b { color: var(--accent-ink); }
+
+.wiz-cats { margin: 4px 0 0; }
+.wiz-cat { display: flex; gap: 8px; align-items: center; margin-bottom: 7px; }
+.wiz-cat input { background: var(--panel); border: 1px solid var(--line); color: var(--text);
+  border-radius: var(--r-ctl); padding: 10px 12px; font: inherit; font-size: 14.5px; }
+.wiz-cat input:focus { outline: none; border-color: var(--accent); }
+.wiz-cat-name-i { flex: 1 1 auto; min-width: 0; }
+.wiz-cat-amt { flex: 0 0 104px; width: 104px; min-width: 0; font-family: var(--fig); text-align: right; }
+.wiz-cat.locked {
+  display: flex; justify-content: space-between; align-items: baseline;
+  padding: 11px 12px; border: 1px dashed var(--line); border-radius: var(--r-ctl);
+  margin-top: 10px;
+}
+.wiz-cat-name { font-size: 14.5px; }
+.wiz-cat-note { color: var(--text-dim); font-size: 12.5px; }
+
+.wiz-foot {
+  flex: 0 0 auto; display: flex; gap: 10px; justify-content: flex-end;
+  padding-top: 16px; border-top: 1px solid var(--rule-soft);
+}
+.wiz-foot button { min-width: 104px; }
+
+@media (max-width: 460px) {
+  .wiz-h { font-size: 23px; }
+  .wiz-modes { grid-template-columns: 1fr; }
+  .wiz-foot button { flex: 1 1 auto; }
+}

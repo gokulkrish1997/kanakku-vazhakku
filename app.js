@@ -3704,6 +3704,494 @@ function stampSync(fileId) {
 }
 
 /* ============================================================
+   FIRST RUN
+
+   The app owns nothing until somebody tells it what they have. This
+   walks that in six screens, and every one of them can be passed
+   through — an empty account list and an empty budget are legal states,
+   just unhelpful ones, and Setup can fix either afterwards.
+
+   The budget screen is the point of the whole thing. Most people cannot
+   answer "what is your grocery budget?" on day one; nearly everybody can
+   answer what they earn, what they already owe, how many people eat at
+   home and whether the place is expensive. suggestBudgets() turns the
+   second set of answers into a first draft of the first, and month-end
+   review corrects that draft from what actually happened.
+   ============================================================ */
+
+let wiz = null;
+const wizOpen = () => !!wiz;
+
+function startWizard() {
+  wiz = {
+    step: 0,
+    currency: { code: state.currency.code, locale: state.currency.locale },
+    accounts: [{ name: '', type: 'bank', opening: '' }],
+    methods: starterMethods(state.currency.code).map(m => m.name),
+    customMethod: '',
+    mode: 'suggest',
+    income: '', household: 1, city: 'city',
+    commitments: [{ name: 'Rent', amount: '' }],
+    pack: 'standard',
+    budgets: null,
+    lending: false
+  };
+  $('#wizard').hidden = false;
+  document.body.classList.add('wiz-on');
+  renderWiz();
+}
+
+function endWizard() {
+  wiz = null;
+  $('#wizard').hidden = true;
+  document.body.classList.remove('wiz-on');
+}
+
+const WIZ = [
+  { id: 'welcome',  label: 'Start' },
+  { id: 'accounts', label: 'Accounts' },
+  { id: 'methods',  label: 'Paying' },
+  { id: 'plan',     label: 'Budget' },
+  { id: 'review',   label: 'Review' },
+  { id: 'ready',    label: 'Done' }
+];
+
+function renderWiz() {
+  const step = WIZ[wiz.step];
+  $('#wizDots').innerHTML = WIZ.map((s, i) =>
+    '<span class="wiz-dot' + (i === wiz.step ? ' on' : '') + (i < wiz.step ? ' past' : '') +
+    '" title="' + esc(s.label) + '"></span>').join('');
+  $('#wizBody').innerHTML = wizBody(step.id);
+  $('#wizBack').hidden = wiz.step === 0;
+  $('#wizNext').textContent = step.id === 'ready' ? 'Start using it' :
+                              step.id === 'plan' ? (wiz.mode === 'suggest' ? 'Draft my plan' : 'Build the list') :
+                              'Next';
+  $('#wizBody').scrollTop = 0;
+  wizWire(step.id);
+}
+
+/* ---------------- screens ---------------- */
+
+function wizBody(id) {
+  if (id === 'welcome') {
+    return '' +
+      '<h1 class="wiz-h">Let us set up your month.</h1>' +
+      '<p class="wiz-p">Six short screens. Nothing here is permanent — every answer can be ' +
+        'changed later in Setup.</p>' +
+      '<div class="wiz-promise">' +
+        '<b>Your money stays yours.</b>' +
+        '<p>Everything you enter is saved on this device. There is no server and no account. ' +
+          'If you connect Google Drive later, the file goes into <em>your</em> Drive — ' +
+          'nobody else can read it.</p>' +
+      '</div>' +
+      '<div class="wiz-field"><span class="field-label">Which currency do you use?</span>' +
+        '<div class="wiz-chips" id="wizCur">' + CURRENCIES.map(c =>
+          '<button type="button" class="cat-chip' + (c.code === wiz.currency.code ? ' sel' : '') +
+          '" data-cur="' + c.code + '">' + c.code + '<small>' + esc(c.name) + '</small></button>').join('') +
+        '</div></div>';
+  }
+
+  if (id === 'accounts') {
+    return '' +
+      '<h1 class="wiz-h">Where is your money?</h1>' +
+      '<p class="wiz-p">Your bank accounts, cash in hand, and any credit cards. ' +
+        'Put in what each one holds right now — this is the only time you are asked, ' +
+        'because from here on every month opens holding whatever the last one left.</p>' +
+      '<div id="wizAccs">' + wiz.accounts.map(wizAccRow).join('') + '</div>' +
+      '<button type="button" class="btn-ghost wiz-add" id="wizAddAcc">+ Add another</button>' +
+      '<p class="hint">For a credit card, enter what you currently owe on it. ' +
+        'Billing dates can be set in Setup afterwards.</p>';
+  }
+
+  if (id === 'methods') {
+    return '' +
+      '<h1 class="wiz-h">How do you pay?</h1>' +
+      '<p class="wiz-p">Tap to remove anything you never use. This is only so that entering ' +
+        'an expense later is two taps instead of typing.</p>' +
+      '<div class="wiz-chips" id="wizMeths">' +
+        starterMethods(wiz.currency.code).map(m =>
+          '<button type="button" class="cat-chip' + (wiz.methods.indexOf(m.name) >= 0 ? ' sel' : '') +
+          '" data-meth="' + esc(m.name) + '">' + esc(m.name) + '</button>').join('') +
+        wiz.methods.filter(n => !starterMethods(wiz.currency.code).some(m => m.name === n)).map(n =>
+          '<button type="button" class="cat-chip sel" data-meth="' + esc(n) + '">' + esc(n) + '</button>').join('') +
+      '</div>' +
+      '<div class="wiz-row">' +
+        '<input type="text" id="wizMethNew" maxlength="20" placeholder="Something else…">' +
+        '<button type="button" class="btn-secondary" id="wizMethAdd">Add</button>' +
+      '</div>';
+  }
+
+  if (id === 'plan') {
+    const suggest = wiz.mode === 'suggest';
+    return '' +
+      '<h1 class="wiz-h">Now the budget.</h1>' +
+      '<div class="wiz-modes">' +
+        '<button type="button" class="wiz-mode' + (suggest ? ' sel' : '') + '" data-mode="suggest">' +
+          '<b>Suggest a plan for me</b><span>Answer four things and get a draft you can edit</span></button>' +
+        '<button type="button" class="wiz-mode' + (!suggest ? ' sel' : '') + '" data-mode="own">' +
+          '<b>I will set my own</b><span>Start from a list of categories, or from nothing</span></button>' +
+      '</div>' +
+      (suggest ? wizPlanForm() : wizPackForm());
+  }
+
+  if (id === 'review') return wizReview();
+
+  /* ready */
+  const cats = (wiz.budgets || []).filter(b => !b.track);
+  const planned = cats.reduce((t, b) => t + b.amount, 0);
+  return '' +
+    '<h1 class="wiz-h">That is everything.</h1>' +
+    '<div class="stat-lines">' +
+      wizLine('Accounts', String(wizCleanAccounts().length)) +
+      wizLine('Categories', String(cats.length)) +
+      wizLine('Planned each month', fmt(planned)) +
+    '</div>' +
+    '<div class="wiz-field"><span class="field-label">One last thing</span>' +
+      '<button type="button" class="wiz-mode wide' + (wiz.lending ? ' sel' : '') + '" id="wizLend">' +
+        '<b>I sometimes pay for someone else</b>' +
+        '<span>Money you lay out for family or friends and expect back. It is tracked ' +
+          'separately, never counted against your own budget. Leave this off if it is ' +
+          'not something you do — it adds a whole section you will not need.</span>' +
+      '</button></div>' +
+    '<p class="hint">Next month, once there is something to look at, the app will start ' +
+      'telling you which of these numbers you set too high or too low.</p>';
+}
+
+function wizAccRow(a, i) {
+  const types = [['bank', 'Bank'], ['cash', 'Cash'], ['card', 'Credit card']];
+  return '<div class="wiz-acc" data-acc="' + i + '">' +
+    '<div class="wiz-row">' +
+      '<input type="text" class="wiz-acc-name" maxlength="28" value="' + esc(a.name) +
+        '" placeholder="' + (a.type === 'cash' ? 'Cash in hand' : a.type === 'card' ? 'Credit card' : 'Bank name') + '">' +
+      (wiz.accounts.length > 1 ? '<button type="button" class="icon-btn wiz-acc-del" title="Remove">×</button>' : '') +
+    '</div>' +
+    '<div class="wiz-chips tight">' + types.map(t =>
+      '<button type="button" class="cat-chip sm' + (a.type === t[0] ? ' sel' : '') +
+      '" data-type="' + t[0] + '">' + t[1] + '</button>').join('') + '</div>' +
+    '<label class="field"><span>' + (a.type === 'card' ? 'Currently owed' : 'Balance right now') + '</span>' +
+      '<input type="number" class="wiz-acc-open" inputmode="decimal" value="' + esc(a.opening) + '" placeholder="0"></label>' +
+  '</div>';
+}
+
+function wizPlanForm() {
+  return '' +
+    '<div class="wiz-field"><span class="field-label">What reaches your account each month?</span>' +
+      '<input type="number" id="wizIncome" inputmode="decimal" value="' + esc(wiz.income) +
+        '" placeholder="Take-home pay"></div>' +
+    '<div class="wiz-field"><span class="field-label">What is already spoken for?</span>' +
+      '<p class="hint tight">Rent, EMIs, fees, anything that leaves every month whatever else ' +
+        'happens. These go in at their exact amount — they are not guesses.</p>' +
+      '<div id="wizComs">' + wiz.commitments.map(wizComRow).join('') + '</div>' +
+      '<button type="button" class="btn-ghost wiz-add" id="wizAddCom">+ Add another</button></div>' +
+    '<div class="wiz-field"><span class="field-label">How many people does this money feed?</span>' +
+      '<div class="wiz-chips" id="wizHouse">' + [1, 2, 3, 4, 5, 6].map(n =>
+        '<button type="button" class="cat-chip sm' + (wiz.household === n ? ' sel' : '') +
+        '" data-house="' + n + '">' + (n === 6 ? '6+' : n) + '</button>').join('') + '</div></div>' +
+    '<div class="wiz-field"><span class="field-label">Where do you live?</span>' +
+      '<div class="wiz-chips" id="wizCity">' + CITY_TIERS.map(t =>
+        '<button type="button" class="cat-chip' + (wiz.city === t.id ? ' sel' : '') +
+        '" data-city="' + t.id + '">' + esc(t.name) + '<small>' + esc(t.note) + '</small></button>').join('') +
+      '</div></div>';
+}
+
+function wizComRow(c, i) {
+  return '<div class="wiz-row" data-com="' + i + '">' +
+    '<input type="text" class="wiz-com-name" maxlength="28" value="' + esc(c.name) + '" placeholder="Rent, EMI, fees…">' +
+    '<input type="number" class="wiz-com-amt" inputmode="decimal" value="' + esc(c.amount) + '" placeholder="0">' +
+    '<button type="button" class="icon-btn wiz-com-del" title="Remove">×</button>' +
+  '</div>';
+}
+
+function wizPackForm() {
+  const packs = [
+    ['simple', 'Just the basics', 'Four everyday categories. Add more when you miss them.'],
+    ['standard', 'A full list', 'Ten categories covering most of a month.'],
+    ['blank', 'Nothing at all', 'Start empty and name every category yourself.']
+  ];
+  return '<div class="wiz-field"><span class="field-label">Start from</span>' +
+    '<div class="wiz-modes col" id="wizPacks">' + packs.map(p =>
+      '<button type="button" class="wiz-mode' + (wiz.pack === p[0] ? ' sel' : '') + '" data-pack="' + p[0] + '">' +
+      '<b>' + p[1] + '</b><span>' + p[2] + '</span></button>').join('') + '</div></div>';
+}
+
+function wizReview() {
+  const r = wiz.draft;
+  const head = !r ? '' :
+    r.tight
+      ? '<div class="wiz-warn"><b>This is going to be tight.</b>' +
+        '<p>' + fmt(r.commitments) + ' of your ' + fmt(r.income) + ' is already committed, which ' +
+        'leaves ' + fmt(r.left) + ' for everything else. The numbers below split up what is left, ' +
+        'but they are small because the month is. Seeing exactly where it goes is the part ' +
+        'that helps — the app will show you that at the end of the month.</p></div>'
+      : '<div class="stat-lines">' +
+          wizLine('Comes in', fmt(r.income)) +
+          wizLine('Already committed', '−' + fmt(r.commitments)) +
+          wizLine('Planned below', '−' + fmt(r.planned - r.commitments)) +
+          '<div class="stat-line total"><span>Left over each month</span><b>' + fmt(r.saving) + '</b></div>' +
+        '</div>' +
+        '<p class="hint">That last figure is your saving. There is no savings category on ' +
+          'purpose — whatever you do not spend simply carries into next month.</p>';
+
+  return '' +
+    '<h1 class="wiz-h">' + (r ? 'Here is a first draft.' : 'Your categories.') + '</h1>' +
+    (r ? '<p class="wiz-p">Change anything that looks wrong — you know your life better than ' +
+         'a formula does. It only has to be roughly right; the app corrects it from what you ' +
+         'actually spend.</p>' : '<p class="wiz-p">Name them, and set a monthly amount if you ' +
+         'have one in mind. An amount of zero still tracks spending, it just does not judge it.</p>') +
+    head +
+    '<div class="wiz-cats" id="wizCats">' + wiz.budgets.map(wizCatRow).join('') + '</div>' +
+    '<button type="button" class="btn-ghost wiz-add" id="wizAddCat">+ Add a category</button>';
+}
+
+function wizCatRow(b, i) {
+  if (b.track) {
+    return '<div class="wiz-cat locked"><div class="wiz-cat-name">' + esc(b.name) + '</div>' +
+      '<div class="wiz-cat-note">tracked, never budgeted</div></div>';
+  }
+  return '<div class="wiz-cat" data-cat="' + i + '">' +
+    '<input type="text" class="wiz-cat-name-i" maxlength="28" value="' + esc(b.name) + '" placeholder="Category">' +
+    '<input type="number" class="wiz-cat-amt" inputmode="decimal" value="' + (b.amount || '') + '" placeholder="0">' +
+    '<button type="button" class="icon-btn wiz-cat-del" title="Remove">×</button>' +
+  '</div>';
+}
+
+const wizLine = (k, v) => '<div class="stat-line"><span>' + k + '</span><b>' + v + '</b></div>';
+
+/* ---------------- wiring ---------------- */
+
+function wizWire(id) {
+  const body = $('#wizBody');
+
+  if (id === 'welcome') {
+    body.addEventListener('click', e => {
+      const c = e.target.closest('[data-cur]');
+      if (!c) return;
+      const pick = CURRENCIES.filter(x => x.code === c.dataset.cur)[0];
+      wiz.currency = { code: pick.code, locale: pick.locale };
+      /* the rest of setup shows money, so switch immediately */
+      setCurrency(pick.code, pick.locale);
+      wiz.methods = starterMethods(pick.code).map(m => m.name);
+      renderWiz();
+    });
+  }
+
+  if (id === 'accounts') {
+    $('#wizAddAcc').addEventListener('click', () => {
+      wizReadAccounts();
+      wiz.accounts.push({ name: '', type: 'bank', opening: '' });
+      renderWiz();
+    });
+    body.addEventListener('click', e => {
+      const row = e.target.closest('[data-acc]');
+      if (!row) return;
+      const i = +row.dataset.acc;
+      if (e.target.closest('.wiz-acc-del')) {
+        wizReadAccounts(); wiz.accounts.splice(i, 1); renderWiz(); return;
+      }
+      const t = e.target.closest('[data-type]');
+      if (t) { wizReadAccounts(); wiz.accounts[i].type = t.dataset.type; renderWiz(); }
+    });
+  }
+
+  if (id === 'methods') {
+    body.addEventListener('click', e => {
+      const m = e.target.closest('[data-meth]');
+      if (!m) return;
+      const name = m.dataset.meth, at = wiz.methods.indexOf(name);
+      if (at >= 0) wiz.methods.splice(at, 1); else wiz.methods.push(name);
+      m.classList.toggle('sel', at < 0);
+    });
+    const add = () => {
+      const el = $('#wizMethNew'), name = el.value.trim();
+      if (!name) return;
+      if (wiz.methods.indexOf(name) < 0) wiz.methods.push(name);
+      el.value = '';
+      renderWiz();
+    };
+    $('#wizMethAdd').addEventListener('click', add);
+    $('#wizMethNew').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+  }
+
+  if (id === 'plan') {
+    body.addEventListener('click', e => {
+      const m = e.target.closest('[data-mode]');
+      if (m) { wizReadPlan(); wiz.mode = m.dataset.mode; renderWiz(); return; }
+      const h = e.target.closest('[data-house]');
+      if (h) { wizReadPlan(); wiz.household = +h.dataset.house; renderWiz(); return; }
+      const c = e.target.closest('[data-city]');
+      if (c) { wizReadPlan(); wiz.city = c.dataset.city; renderWiz(); return; }
+      const p = e.target.closest('[data-pack]');
+      if (p) { wiz.pack = p.dataset.pack; renderWiz(); return; }
+      const d = e.target.closest('.wiz-com-del');
+      if (d) {
+        wizReadPlan();
+        wiz.commitments.splice(+d.closest('[data-com]').dataset.com, 1);
+        if (!wiz.commitments.length) wiz.commitments.push({ name: '', amount: '' });
+        renderWiz();
+      }
+    });
+    const addCom = $('#wizAddCom');
+    if (addCom) addCom.addEventListener('click', () => {
+      wizReadPlan(); wiz.commitments.push({ name: '', amount: '' }); renderWiz();
+    });
+  }
+
+  if (id === 'review') {
+    $('#wizAddCat').addEventListener('click', () => {
+      wizReadCats();
+      const anchor = monthKeyOf(new Date());
+      /* keep the tracking bucket last, where it reads as a footnote */
+      const at = wiz.budgets.length && wiz.budgets[wiz.budgets.length - 1].track
+        ? wiz.budgets.length - 1 : wiz.budgets.length;
+      wiz.budgets.splice(at, 0, mkCat('', 0, anchor));
+      renderWiz();
+      const rows = $$('.wiz-cat-name-i', $('#wizCats'));
+      if (rows[at]) rows[at].focus();
+    });
+    body.addEventListener('click', e => {
+      const d = e.target.closest('.wiz-cat-del');
+      if (!d) return;
+      wizReadCats();
+      wiz.budgets.splice(+d.closest('[data-cat]').dataset.cat, 1);
+      renderWiz();
+    });
+  }
+
+  if (id === 'ready') {
+    $('#wizLend').addEventListener('click', () => {
+      wiz.lending = !wiz.lending;
+      $('#wizLend').classList.toggle('sel', wiz.lending);
+    });
+  }
+}
+
+/* Reading the DOM back into wiz before every re-render is what lets somebody
+   type three category names and then add a fourth without losing the three. */
+function wizReadAccounts() {
+  $$('[data-acc]', $('#wizBody')).forEach(row => {
+    const a = wiz.accounts[+row.dataset.acc];
+    if (!a) return;
+    a.name = $('.wiz-acc-name', row).value;
+    a.opening = $('.wiz-acc-open', row).value;
+  });
+}
+function wizReadPlan() {
+  const inc = $('#wizIncome');
+  if (inc) wiz.income = inc.value;
+  $$('[data-com]', $('#wizBody')).forEach(row => {
+    const c = wiz.commitments[+row.dataset.com];
+    if (!c) return;
+    c.name = $('.wiz-com-name', row).value;
+    c.amount = $('.wiz-com-amt', row).value;
+  });
+}
+function wizReadCats() {
+  $$('[data-cat]', $('#wizBody')).forEach(row => {
+    const b = wiz.budgets[+row.dataset.cat];
+    if (!b) return;
+    b.name = $('.wiz-cat-name-i', row).value;
+    b.amount = Math.max(0, Math.round(parseFloat($('.wiz-cat-amt', row).value) || 0));
+  });
+}
+
+const wizCleanAccounts = () => wiz.accounts
+  .map(a => ({ name: String(a.name || '').trim(), type: a.type, opening: parseFloat(a.opening) || 0 }))
+  .filter(a => a.name);
+
+/* ---------------- moving through ---------------- */
+
+function wizNext() {
+  const id = WIZ[wiz.step].id;
+
+  if (id === 'accounts') {
+    wizReadAccounts();
+    if (!wizCleanAccounts().length) {
+      toast('Add at least one account — even just cash');
+      return;
+    }
+  }
+
+  if (id === 'plan') {
+    const anchor = monthKeyOf(new Date());
+    if (wiz.mode === 'suggest') {
+      wizReadPlan();
+      const income = parseFloat(wiz.income) || 0;
+      if (income <= 0) { toast('Enter what you earn, so there is something to plan'); return; }
+      wiz.draft = suggestBudgets({
+        income: income, household: wiz.household, city: wiz.city,
+        commitments: wiz.commitments.map(c => ({ name: c.name, amount: parseFloat(c.amount) || 0 }))
+      }, anchor);
+      wiz.budgets = wiz.draft.budgets;
+    } else {
+      wiz.draft = null;
+      wiz.budgets = starterPack(wiz.pack, anchor);
+    }
+  }
+
+  if (id === 'review') {
+    wizReadCats();
+    wiz.budgets = wiz.budgets.filter(b => b.track || String(b.name || '').trim());
+    wiz.budgets.forEach(b => { b.name = String(b.name).trim(); b.id = slugId('cat', b.name); });
+    if (!wiz.budgets.some(b => b.track)) wiz.budgets.push(trackingBucket(monthKeyOf(new Date())));
+  }
+
+  if (id === 'ready') { wizFinish(); return; }
+
+  wiz.step++;
+  renderWiz();
+}
+
+function wizBack() {
+  const id = WIZ[wiz.step].id;
+  if (id === 'accounts') wizReadAccounts();
+  if (id === 'plan') wizReadPlan();
+  if (id === 'review') wizReadCats();
+  wiz.step = Math.max(0, wiz.step - 1);
+  renderWiz();
+}
+
+function wizFinish() {
+  const anchor = monthKeyOf(new Date());
+
+  state.currency = { code: wiz.currency.code, locale: wiz.currency.locale };
+  setCurrency(state.currency.code, state.currency.locale);
+
+  state.accounts = wizCleanAccounts().map(a => {
+    const acc = { id: slugId('acc', a.name), name: a.name, type: a.type,
+                  opening: a.type === 'card' ? -Math.abs(a.opening) : a.opening,
+                  openingMonth: anchor };
+    if (a.type === 'card') { acc.billDay = 17; acc.dueDay = 6; }
+    return acc;
+  });
+
+  state.methods = wiz.methods.map(n => ({ id: slugId('met', n), name: n }));
+  if (!state.methods.length) state.methods = starterMethods(state.currency.code);
+
+  state.budgets = wiz.budgets;
+  state.modules = { lending: wiz.lending, split: false };
+  state.parties = wiz.lending
+    ? ['Family'].map(n => ({ id: slugId('par', n), name: n }))
+    : [];
+  state.defaultIncome = wiz.mode === 'suggest' ? (parseFloat(wiz.income) || 0) : 0;
+  state.setup = {
+    done: true,
+    city: wiz.city,
+    household: wiz.household,
+    income: parseFloat(wiz.income) || 0,
+    commitments: (wiz.commitments || [])
+      .filter(c => String(c.name || '').trim() && parseFloat(c.amount) > 0)
+      .map(c => ({ name: String(c.name).trim(), amount: parseFloat(c.amount) }))
+  };
+
+  save();
+  endWizard();
+  applyModules();
+  renderAll();
+  switchView('add');
+  toast('All set — add your first expense');
+}
+
+/* ============================================================
    NAV + BOOT
    ============================================================ */
 /* ------------------------------------------------------------
@@ -3716,7 +4204,8 @@ function stampSync(fileId) {
    loses a fight with the page. On a phone a horizontal swipe moves
    between sections, because that gesture is not already spoken for.
    ------------------------------------------------------------ */
-const VIEWS = ['month', 'add', 'family', 'insights', 'setup'];
+const ALL_VIEWS = ['month', 'add', 'family', 'insights', 'setup'];
+let VIEWS = ALL_VIEWS.slice();
 const VIEW_NAMES = { month: 'Month', add: 'Add', family: 'Family', insights: 'Insights', setup: 'Setup' };
 let currentView = 'month';
 
@@ -3752,13 +4241,36 @@ function switchView(name, dir) {
 }
 $$('.tab, .snav').forEach(t => t.addEventListener('click', () => switchView(t.dataset.view)));
 
-$('#deckNav').innerHTML = VIEWS.map(v =>
-  '<button class="deck-dot' + (v === 'month' ? ' on' : '') + '" data-view="' + v + '"' +
-  ' title="' + VIEW_NAMES[v] + '" aria-label="' + VIEW_NAMES[v] + '"></button>').join('');
+function renderDeckNav() {
+  $('#deckNav').innerHTML = VIEWS.map(v =>
+    '<button class="deck-dot' + (v === currentView ? ' on' : '') + '" data-view="' + v + '"' +
+    ' title="' + VIEW_NAMES[v] + '" aria-label="' + VIEW_NAMES[v] + '"></button>').join('');
+}
+
+/* A section nobody asked for is a section in the way. Lending is off unless
+   somebody says they lend, and when it is off the tab, its nav dot and its
+   button on the Add form all go with it. */
+function applyModules() {
+  const lend = !!(state.modules && state.modules.lending);
+  VIEWS = ALL_VIEWS.filter(v => v !== 'family' || lend);
+  $$('.tab[data-view="family"], .snav[data-view="family"]').forEach(el => { el.hidden = !lend; });
+  $$('[data-type="reimb"]').forEach(el => { el.hidden = !lend; });
+  if (!lend) {
+    const strip = $('#familyStrip');
+    if (strip) strip.hidden = true;
+    if (expType === 'reimb') setExpType('personal');
+    if (currentView === 'family') { switchView('month'); return; }
+  }
+  renderDeckNav();
+}
+renderDeckNav();
 $('#deckNav').addEventListener('click', e => {
   const d = e.target.closest('[data-view]');
   if (d) switchView(d.dataset.view);
 });
+
+$('#wizNext').addEventListener('click', () => wizNext());
+$('#wizBack').addEventListener('click', () => wizBack());
 
 function goSection(delta) {
   const i = VIEWS.indexOf(currentView) + delta;
@@ -3789,7 +4301,7 @@ function scrollEdge(el) {
     bottom: el.scrollTop + el.clientHeight >= el.scrollHeight - 1
   };
 }
-const navBlocked = () => !$('#modal').hidden;
+const navBlocked = () => !$('#modal').hidden || wizOpen();
 
 /* Something nested inside the section may have its own vertical scroll. It keeps
    the wheel only while it still has somewhere to go — and only if it genuinely
@@ -3875,8 +4387,13 @@ function renderAllLight() { renderMonth(); renderFamily(); renderInsights(); ren
 $('#expDate').value = todayStr();
 $('#expAccount').value = (state.accounts[0] || {}).id || '';
 $('#expMethod').value = (state.methods[0] || {}).id || '';
+applyModules();
 renderMonth();
 renderPickers();
+
+/* An install that has never been set up has nothing to show — no accounts, no
+   categories, no month. Ask, before the empty screens can confuse anybody. */
+if (!state.setup.done) startWizard();
 $('#sideFoot').textContent = 'Saved on this device. Back up from Setup.';
 
 document.addEventListener('visibilitychange', () => {
@@ -3907,7 +4424,7 @@ if (pendingDedupeNotice) {
 }
 
 /* the sections are walkable, but nothing on a phone says so — say it once */
-if (!state.dismissed.navHint) {
+if (!state.dismissed.navHint && !wizOpen()) {
   setTimeout(() => {
     toast('Swipe sideways, or scroll past the end, to move between sections');
     state.dismissed.navHint = Date.now();
