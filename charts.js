@@ -2,11 +2,10 @@
    Charts — plain inline SVG, no libraries.
 
    Two data colours only, both taken from the app's money semantics
-   rather than a chart palette: in #0f6f53 / #48b48c, out #a33a2a /
-   #e0705a. Measured on the card surfaces they sit on (#fbfbf9 light,
-   #181c1e dark) both clear 4.5:1, so the marks carry their own weight;
-   direct value labels stay anyway, because a number beats a hue.
-   Brass (--accent) is reserved for reference marks — the average rule —
+   rather than a chart palette: jade --series-income for in, coral
+   --series-spent for out, on the dark Console panels. Direct value
+   labels stay on every bar, because a number beats a hue.
+   Copper (--accent) is reserved for reference marks — the average rule —
    so it never competes with the data.
    ============================================================ */
 window.BPCharts = (function () {
@@ -108,13 +107,15 @@ function empty(host, msg) {
 /* ============================================================
    1. Income vs spending — grouped bars, 2 series over time
    ============================================================ */
-function trend(host, data) {
+function trend(host, data, opts) {
+  opts = opts || {};
   if (!data.length || !data.some(d => d.income || d.spent)) {
-    empty(host, 'Nothing to chart yet. Add income and a few expenses.');
+    empty(host, opts.emptyMsg || 'Nothing to chart yet. Add income and a few expenses.');
     return;
   }
-  // drop leading months from before anything was recorded — they only pad the axis
-  while (data.length > 2 && !data[0].income && !data[0].spent) data = data.slice(1);
+  // drop leading months from before anything was recorded — they only pad the axis.
+  // A year keeps all twelve slots, so every year reads the same way.
+  if (!opts.keepAll) while (data.length > 2 && !data[0].income && !data[0].spent) data = data.slice(1);
   const W = Math.max(280, host.clientWidth || 320);
   const H = 200;
   const m = { top: 12, right: 6, bottom: 26, left: 42 };
@@ -151,7 +152,7 @@ function trend(host, data) {
   });
 
   mount(host, '<svg viewBox="0 0 ' + W + ' ' + H + '" width="' + W + '" height="' + H + '" role="img" ' +
-    'aria-label="Income versus spending by month">' + g + bars + '</svg>');
+    'aria-label="' + esc(opts.aria || 'Income versus spending by month') + '">' + g + bars + '</svg>');
 }
 
 /* ============================================================
@@ -297,5 +298,6 @@ function delta(host, rows, opts) {
     'aria-label="' + esc(opts.aria || 'Change against last month') + '">' + out + '</svg>');
 }
 
-return { trend: trend, ranked: ranked, columns: columns, delta: delta, short: short, hideTip: hideTip };
+return { trend: trend, ranked: ranked, columns: columns, delta: delta, short: short, hideTip: hideTip,
+         tips: attach };     // hover tooltips for any [data-tip] marks, e.g. the year grid
 })();

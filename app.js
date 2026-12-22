@@ -235,6 +235,7 @@ function defaultState() {
     currency: { code: 'INR', locale: 'en-IN' },
     modules: { lending: false, split: false },
     defaultIncome: 0,
+    yearStart: 1,                  // Insights → Year: 1 = Jan–Dec, 4 = Apr–Mar
     lastBackup: null,
     updatedAt: new Date().toISOString(),
     dismissed: {},
@@ -295,6 +296,8 @@ function dedupeConfig(s) {
     const kept = [];
     list.forEach(item => {
       if (!item || !item.id) return;
+      // a category that starts or stops is its own period — a same-named one in another period is not a duplicate
+      if (spec.key === 'budgets' && (item.from || item.until)) { kept.push(item); return; }
       const name = normName(item.name);
       const winner = keepFor[name];
       if (!winner) { keepFor[name] = item; kept.push(item); return; }
@@ -487,6 +490,7 @@ function migrate(s) {
 
   if (!s.dismissed || typeof s.dismissed !== 'object') s.dismissed = {};
   s.defaultIncome = Number(s.defaultIncome) || 0;
+  if (s.yearStart !== 4) s.yearStart = 1;
   if (!s.updatedAt) s.updatedAt = new Date().toISOString();
   s.v = SCHEMA;
 
@@ -531,18 +535,38 @@ function isDue(b, key) {
   const d = monthDiff(b.anchor || key, key);
   return ((d % every) + every) % every === 0;
 }
-function plannedFor(b, key) { return isDue(b, key) ? (Number(b.amount) || 0) : 0; }
-function amortized(b) { return (Number(b.amount) || 0) / Math.max(1, b.everyMonths || 1); }
+/* A category can start in one month and stop in another (b.from, b.until), and
+   its amount can change from a given month on (b.amounts, oldest first). A
+   category with none of these runs every month at b.amount, as it always did. */
+const activeIn = (b, key) => (!b.from || key >= b.from) && (!b.until || key <= b.until);
+const budgetsIn = key => state.budgets.filter(b => activeIn(b, key));
+function amountIn(b, key) {
+  let amt = Number(b.amount) || 0;
+  (b.amounts || []).forEach(h => { if (h.from <= key) amt = Number(h.amount) || 0; });
+  return amt;
+}
+/* the new amount holds from key onward — any later change it covers is replaced */
+function setAmountFrom(b, key, n) {
+  const hist = b.amounts || [{ from: '', amount: Number(b.amount) || 0 }];   // '' sorts before every month
+  b.amounts = hist.filter(h => h.from < key).concat([{ from: key, amount: n }]);
+  b.amount = n;                   // the latest amount, for anything that asks for one figure
+}
+function plannedFor(b, key) { return activeIn(b, key) && isDue(b, key) ? amountIn(b, key) : 0; }
+function amortized(b, key) { return amountIn(b, key) / Math.max(1, b.everyMonths || 1); }
 function nextDue(b, fromKey) {
   for (let i = 0; i < 24; i++) { const k = monthShift(fromKey, i); if (isDue(b, k)) return k; }
   return fromKey;
 }
-function monthAmortizedTotal() { return state.budgets.reduce((a, b) => a + amortized(b), 0); }
+function monthAmortizedTotal(key) {
+  key = key || monthKeyOf(new Date());
+  return budgetsIn(key).reduce((a, b) => a + amortized(b, key), 0);
+}
 
 /* A closed month keeps the plan it was closed with, so editing budgets
    later never rewrites history. Open months follow the live plan. */
 function plannedIn(m, b, key) {
-  if (m && m.plan && Object.prototype.hasOwnProperty.call(m.plan, b.id)) return m.plan[b.id];
+  // a category missing from a closed month's plan was added after it closed, so it plans nothing there
+  if (m && m.plan) return Number(m.plan[b.id]) || 0;
   return plannedFor(b, key);
 }
 function snapshotPlan(key) {
@@ -572,19 +596,25 @@ function computeMonth(key) {
   /* Credit cards: he clears the full balance at month end, so the useful
      number is simply this calendar month's card spend minus what he has
      already settled — not the 17th-to-16th statement cycle. */
-  const settledBy = {};
+  const settledBy = {}, refundBy = {};
   (m.settlements || []).forEach(t => { settledBy[t.account] = (settledBy[t.account] || 0) + (Number(t.amount) || 0); });
+  // a refund lands on the card as income (or money back from family), and cuts what is owed
+  (m.income || []).concat(m.repayments || []).forEach(t => {
+    if (t.account) refundBy[t.account] = (refundBy[t.account] || 0) + (Number(t.amount) || 0);
+  });
   const cards = state.accounts.filter(a => a.type === 'card').map(a => ({
     account: a,
     charged: byAccount[a.id] || 0,
+    refunded: refundBy[a.id] || 0,
     settled: settledBy[a.id] || 0,
-    due: (byAccount[a.id] || 0) - (settledBy[a.id] || 0)
+    due: (byAccount[a.id] || 0) - (refundBy[a.id] || 0) - (settledBy[a.id] || 0)
   }));
 
   const reserved = (m.reserves || []).reduce((a, x) => a + (Number(x.amount) || 0), 0);
 
   let planned = 0;
-  const rows = state.budgets.map(b => {
+  // a category stopped before this month still shows if this month has spending in it
+  const rows = state.budgets.filter(b => activeIn(b, key) || spentBy[b.id]).map(b => {
     const p = plannedIn(m, b, key);
     planned += p;
     return { budget: b, planned: p, spent: spentBy[b.id] || 0, due: p > 0, periodic: (b.everyMonths || 1) > 1 };
@@ -706,10 +736,16 @@ function accountBalances(key) {
    ------------------------------------------------------------ */
 function monthMoney(key) {
   const bal = accountBalances(key);
+  /* savings accounts are kept apart: they are not money to spend */
+  const sum = (rows, f) => rows.reduce((a, r) => a + r[f], 0);
+  const spend = bal.rows.filter(r => !r.account.saving);
+  const savings = bal.rows.filter(r => r.account.saving);
   return {
-    carryIn: bal.openingTotal,        // every account as the month opened
-    position: bal.total,              // every account as it stands now
-    net: bal.total - bal.openingTotal // what the month itself did
+    carryIn: sum(spend, 'opening'),     // spending accounts as the month opened
+    position: sum(spend, 'closing'),    // spending accounts as they stand now
+    savings: savings,                   // saving account rows, shown on their own
+    toSavings: sum(savings, 'closing') - sum(savings, 'opening'),
+    net: bal.total - bal.openingTotal   // every account: money moved into savings is still saved
   };
 }
 
@@ -802,6 +838,28 @@ function toast(msg) {
   toastTimer = setTimeout(() => { el.hidden = true; }, 2400);
 }
 
+/* A delete can be taken back for a few seconds. The entries come back under
+   new ids: if a sync has already carried the delete to the other device, its
+   tombstone would swallow the old id again on the next merge. */
+function toastUndo(msg, restore) {
+  const el = $('#toast');
+  el.innerHTML = '<span>' + esc(msg) + '</span><button type="button" class="toast-undo">Undo</button>';
+  el.hidden = false;
+  clearTimeout(toastTimer);
+  el.querySelector('.toast-undo').addEventListener('click', () => {
+    el.hidden = true; clearTimeout(toastTimer);
+    restore();
+  });
+  toastTimer = setTimeout(() => { el.hidden = true; }, 6000);
+}
+function restoreEntries(listKey, recs) {
+  const closed = recs.filter(r => readMonth(monthKeyFromDateStr(r.date)).closed);
+  if (closed.length) { toast('That month has been closed since — reopen it to restore'); return; }
+  recs.forEach(r => month(monthKeyFromDateStr(r.date))[listKey].push(Object.assign({}, r, { id: uid(), ts: Date.now() })));
+  save(); renderAllLight();
+  toast(recs.length === 1 ? 'Restored' : 'Restored ' + recs.length);
+}
+
 let modalActions = [];
 function openModal(opts) {
   $('#modalTitle').textContent = opts.title || '';
@@ -868,7 +926,7 @@ function renderMonth() {
 
   /* how much of the money you had this month has gone */
   const had = money.carryIn + c.income;
-  const pct = had > 0 ? ((c.spent + c.lent - c.received) / had) * 100 : 0;
+  const pct = had > 0 ? ((c.spent + c.lent - c.received + money.toSavings) / had) * 100 : 0;
   const fill = $('#sumBar');
   fill.style.width = Math.min(100, Math.max(0, pct)) + '%';
   fill.className = 'bar-fill' + (pct > 100 ? ' over' : pct > 85 ? ' warn' : '');
@@ -878,6 +936,7 @@ function renderMonth() {
   if (c.income > 0) bits.push(fmt(c.income) + ' came in');
   const gone = c.spent + c.lent - c.received;
   if (gone !== 0) bits.push(fmt(Math.abs(gone)) + (gone >= 0 ? ' gone' : ' back'));
+  if (Math.abs(money.toSavings) > 0.5) bits.push(fmt(Math.abs(money.toSavings)) + (money.toSavings > 0 ? ' to savings' : ' from savings'));
   $('#sumFootLeft').textContent = bits.join(' · ');
 
   const dl = daysLeftIn(viewMonth);
@@ -1008,8 +1067,11 @@ function renderMonthRail(c) {
   /* a few day numbers only — a full ruler is unreadable at this size. Today
      gets its own label, placed over its bar, and any number it would crowd
      is dropped rather than left to collide. */
+  /* each number sits over its own day — spacing them out evenly pushed the 15th
+     to the far end whenever the last day was dropped for today's label */
   const marks = [1, 15, n].filter(d => !today || Math.abs(d - today) > 3);
-  let axis = marks.map(d => '<span>' + d + '</span>').join('');
+  let axis = marks.map(d => '<span class="' + (d === 1 ? 'first' : d === n ? 'last' : '') + '" style="left:' +
+    (((d - 0.5) / n) * 100).toFixed(2) + '%">' + d + '</span>').join('');
   if (today) {
     axis += '<span class="today-mark" style="left:' +
       (((today - 0.5) / n) * 100).toFixed(2) + '%">today</span>';
@@ -1068,7 +1130,8 @@ function renderMoneyCard(c) {
         '<div class="mc-main"><div class="mc-name">' + esc(card.account.name) + '</div>' +
         '<div class="mc-sub">' + (done
           ? 'Cleared · ' + fmt(card.settled) + ' settled'
-          : fmt(card.charged) + ' spent this month' + (card.settled > 0 ? ' · ' + fmt(card.settled) + ' paid' : '')) +
+          : fmt(card.charged) + ' spent this month' + (card.refunded > 0 ? ' · ' + fmt(card.refunded) + ' refunded' : '') +
+            (card.settled > 0 ? ' · ' + fmt(card.settled) + ' paid' : '')) +
         '</div></div>' +
         '<div class="mc-amt' + (done ? ' ok' : '') + '">' + (done ? '✓' : fmtH(card.due)) + '</div>' +
         (done ? '' : '<button class="mc-btn" data-settle="' + card.account.id + '">Settle</button>') +
@@ -1099,6 +1162,18 @@ function renderMoneyCard(c) {
       '</div>');
   }
 
+  money.savings.forEach(r => {
+    const d = r.closing - r.opening;
+    rows.push(
+      '<div class="mc-row">' +
+        '<div class="mc-main"><div class="mc-name">' + esc(r.account.name) + '</div>' +
+        '<div class="mc-sub">Savings · ' + (Math.abs(d) > 0.5
+          ? (d > 0 ? 'up ' : 'down ') + fmt(Math.abs(d)) + ' this month'
+          : 'untouched this month') + '</div></div>' +
+        '<div class="mc-amt' + (r.closing < 0 ? ' bad' : ' ok') + '">' + fmtH(r.closing) + '</div>' +
+      '</div>');
+  });
+
   if (!rows.length) { box.hidden = true; return; }
   box.hidden = false;
   box.innerHTML = rows.join('');
@@ -1123,7 +1198,7 @@ function renderAccountCards() {
   $('#acctGrid').innerHTML = bal.rows.map(r => {
     const a = r.account;
     const isCard = a.type === 'card';
-    const tag = isCard ? 'credit card' : a.type === 'cash' ? 'cash' : 'bank';
+    const tag = isCard ? 'credit card' : a.saving ? 'savings' : a.type === 'cash' ? 'cash' : 'bank';
     let from, to, toCls, sub;
 
     if (isCard) {
@@ -1131,7 +1206,9 @@ function renderAccountCards() {
       to = fmtH(Math.max(0, -r.closing));
       toCls = r.closing < -0.5 ? 'warn' : 'ok';
       sub = r.flow.spent + r.flow.family > 0
-        ? fmt(r.flow.spent + r.flow.family) + ' charged' + (r.flow.cardPaid > 0 ? ' · ' + fmt(r.flow.cardPaid) + ' paid' : '')
+        ? fmt(r.flow.spent + r.flow.family) + ' charged' +
+          (r.flow.income + r.flow.back > 0 ? ' · ' + fmt(r.flow.income + r.flow.back) + ' refunded' : '') +
+          (r.flow.cardPaid > 0 ? ' · ' + fmt(r.flow.cardPaid) + ' paid' : '')
         : (r.flow.cardPaid > 0 ? fmt(r.flow.cardPaid) + ' paid off' : 'nothing on it this month');
     } else {
       from = fmtH(r.opening);
@@ -1163,27 +1240,28 @@ $('#setBalancesBtn').addEventListener('click', () => setBalancesModal());
 function accountMovements(id, key) {
   const m = readMonth(key);
   const items = [];
-  const push = (date, title, sub, amt) => items.push({ date: date, title: title, sub: sub, amt: amt });
+  // list + id say which entry a row is, so tapping it can open that entry
+  const push = (list, x, title, sub, amt) => items.push({ list: list, id: x.id, date: x.date, title: title, sub: sub, amt: amt });
 
-  (m.income || []).forEach(x => { if (x.account === id) push(x.date, x.source || 'Income', 'income', +x.amount); });
+  (m.income || []).forEach(x => { if (x.account === id) push('income', x, x.source || 'Income', 'income', +x.amount); });
   (m.repayments || []).forEach(x => {
-    if (x.account === id) push(x.date, nameOf(state.parties, x.party, 'Family') + ' paid back', 'money received', +x.amount);
+    if (x.account === id) push('repayments', x, nameOf(state.parties, x.party, 'Family') + ' paid back', 'money received', +x.amount);
   });
   (m.expenses || []).forEach(x => {
     if (x.account !== id) return;
     const title = x.type === 'reimb'
       ? 'For ' + nameOf(state.parties, x.party, 'family')
       : nameOf(state.budgets, x.cat, 'Uncategorised');
-    push(x.date, title, x.note || nameOf(state.methods, x.method), -x.amount);
+    push('expenses', x, title, x.note || nameOf(state.methods, x.method), -x.amount);
   });
   (m.settlements || []).forEach(x => {
-    if (x.from === id) push(x.date, 'Paid ' + nameOf(state.accounts, x.account, 'card'), 'card settlement', -x.amount);
-    if (x.account === id) push(x.date, 'Cleared from ' + nameOf(state.accounts, x.from, 'account'), 'card settlement', +x.amount);
+    if (x.from === id) push('settlements', x, 'Paid ' + nameOf(state.accounts, x.account, 'card'), 'card settlement', -x.amount);
+    if (x.account === id) push('settlements', x, 'Cleared from ' + nameOf(state.accounts, x.from, 'account'), 'card settlement', +x.amount);
   });
-  (m.adjusts || []).forEach(x => { if (x.account === id) push(x.date, 'Balance correction', x.note || 'set by hand', +x.amount); });
+  (m.adjusts || []).forEach(x => { if (x.account === id) push('adjusts', x, 'Balance correction', x.note || 'set by hand', +x.amount); });
   (m.transfers || []).forEach(x => {
-    if (x.from === id) push(x.date, 'Moved to ' + nameOf(state.accounts, x.to, 'another account'), x.note || 'transfer', -x.amount);
-    if (x.to === id) push(x.date, 'Moved from ' + nameOf(state.accounts, x.from, 'another account'), x.note || 'transfer', +x.amount);
+    if (x.from === id) push('transfers', x, 'Moved to ' + nameOf(state.accounts, x.to, 'another account'), x.note || 'transfer', -x.amount);
+    if (x.to === id) push('transfers', x, 'Moved from ' + nameOf(state.accounts, x.from, 'another account'), x.note || 'transfer', +x.amount);
   });
 
   return items.sort((p, q) => (p.date < q.date ? 1 : p.date > q.date ? -1 : 0));
@@ -1200,6 +1278,8 @@ function accountDetail(id) {
   const stats = isCard
     ? line('Owed on the 1st', fmt(Math.max(0, -row.opening))) +
       line('Charged this month', fmt(f.spent + f.family)) +
+      (f.income + f.back > 0 ? line('Refunded', fmt(f.income + f.back)) : '') +
+      (f.adjust ? line('Corrections', (f.adjust > 0 ? '−' : '+') + fmt(Math.abs(f.adjust))) : '') +
       line('Paid off', fmt(f.cardPaid)) +
       '<div class="stat-line total"><span>Owed now</span><b>' + fmt(Math.max(0, -row.closing)) + '</b></div>'
     : line('Balance on the 1st', fmt(row.opening)) +
@@ -1215,13 +1295,20 @@ function accountDetail(id) {
         ? '<p class="hint">Card purchases are already counted in the month\'s spending. Settling the card only moves money from your bank to the card — it is never counted a second time.</p>'
         : '') +
       '<div class="section-head sub"><h2>' + monthLabel(viewMonth, true) + ' movements</h2></div>' +
-      '<div class="entry-list scroll-list">' + (items.length ? items.map(it =>
-        '<div class="entry static"><div class="entry-main">' +
+      '<div class="entry-list scroll-list" id="acctMoves">' + (items.length ? items.map(it =>
+        '<button class="entry" data-move="' + it.list + ':' + esc(it.id) + '"><div class="entry-main">' +
           '<div class="entry-title">' + esc(it.title) + '</div>' +
           '<div class="entry-sub">' + dayLabel(it.date) + (it.sub ? ' · ' + esc(it.sub) : '') + '</div></div>' +
         '<div class="entry-amt' + (it.amt >= 0 ? ' income' : '') + '">' +
-          (it.amt >= 0 ? '+' : '−') + fmtx(Math.abs(it.amt)) + '</div></div>'
+          (it.amt >= 0 ? '+' : '−') + fmtx(Math.abs(it.amt)) + '</div></button>'
       ).join('') : '<p class="empty">Nothing moved through this account.</p>') + '</div>',
+    onOpen: () => $('#acctMoves').addEventListener('click', ev => {
+      const btn = ev.target.closest('[data-move]');
+      if (!btn) return;
+      const cut = btn.dataset.move.indexOf(':');
+      closeModal();
+      openMovement(btn.dataset.move.slice(0, cut), btn.dataset.move.slice(cut + 1));
+    }),
     actions: [
       { label: 'Close' },
       { label: 'Correct balance', kind: 'btn-primary', onClick: () => {
@@ -1269,6 +1356,72 @@ function correctBalanceModal(id) {
           });
           save(); renderAllLight();
           toast((diff > 0 ? 'Added ' : 'Removed ') + fmt(Math.abs(diff)));
+        } }
+    ]
+  });
+}
+
+/* A row tapped in an account's movements opens that entry — the usual editor
+   where one exists; corrections get their own; transfers and card payments,
+   which have no editor, can be deleted (with Undo) and entered again. */
+function openMovement(list, id) {
+  const m = readMonth(viewMonth);
+  const rec = byId(m[list] || [], id);
+  if (!rec) return;
+  if (list === 'expenses') { expenseActions(id); return; }
+  if (list === 'income') { incomeModal(rec); return; }
+  if (list === 'repayments') { repayModal(rec); return; }
+  if (list === 'adjusts') { editCorrectionModal(rec); return; }
+  const what = list === 'transfers'
+    ? 'Move of ' + fmtx(rec.amount) + ' from ' + nameOf(state.accounts, rec.from, 'an account') + ' to ' + nameOf(state.accounts, rec.to, 'an account')
+    : 'Payment of ' + fmtx(rec.amount) + ' to ' + nameOf(state.accounts, rec.account, 'the card') + ' from ' + nameOf(state.accounts, rec.from, 'an account');
+  openModal({
+    title: list === 'transfers' ? 'Money moved' : 'Card payment',
+    body: '<p>' + esc(what) + ' on ' + esc(dayLabel(rec.date)) + (rec.note ? ' — “' + esc(rec.note) + '”' : '') + '.</p>' +
+      '<p class="hint">To change it, delete it and enter it again.</p>',
+    actions: [
+      { label: 'Close' },
+      { label: 'Delete', kind: 'btn-danger', onClick: () => deleteMovement(list, rec) }
+    ]
+  });
+}
+
+function deleteMovement(list, rec) {
+  const m = state.months[monthKeyFromDateStr(rec.date)];
+  if (!m || m.closed) { toast('That month is closed — reopen it first'); return false; }
+  tombstone(rec.id);
+  m[list] = m[list].filter(x => x.id !== rec.id);
+  save(); renderAllLight();
+  toastUndo('Deleted', () => restoreEntries(list, [rec]));
+}
+
+/* a correction is a recorded difference, so editing it changes that difference */
+function editCorrectionModal(rec) {
+  const a = accountById(rec.account);
+  const isCard = a && a.type === 'card';
+  openModal({
+    title: 'Balance correction' + (a ? ' · ' + a.name : ''),
+    body:
+      '<p>Recorded on ' + esc(dayLabel(rec.date)) + '. A positive figure added money to the account' +
+      (isCard ? ' (cut what the card owes)' : '') + ', a negative one took it away.</p>' +
+      '<div class="form">' +
+        '<label class="field"><span>Correction</span>' +
+        '<input type="number" id="mCorAmt" inputmode="decimal" step="0.01" value="' + esc(Math.round(rec.amount * 100) / 100) + '"></label>' +
+        '<label class="field"><span>Note <em>(optional)</em></span>' +
+        '<input type="text" id="mCorNote" maxlength="40" value="' + esc(rec.note || '') + '"></label>' +
+      '</div>',
+    onOpen: () => { const el = $('#mCorAmt'); el.focus(); el.select(); },
+    actions: [
+      { label: 'Delete', kind: 'btn-danger', onClick: () => deleteMovement('adjusts', rec) },
+      { label: 'Save', kind: 'btn-primary', onClick: () => {
+          const val = parseFloat($('#mCorAmt').value);
+          if (isNaN(val) || val === 0) { toast('Enter the correction, or delete it'); return false; }
+          const m = state.months[monthKeyFromDateStr(rec.date)];
+          if (!m || m.closed) { toast('That month is closed — reopen it first'); return false; }
+          const x = byId(m.adjusts, rec.id);
+          if (!x) return;
+          x.amount = val; x.note = $('#mCorNote').value.trim(); x.ts = Date.now();
+          save(); renderAllLight(); toast('Correction updated');
         } }
     ]
   });
@@ -1393,7 +1546,10 @@ function settleCardModal(accountId) {
           pickerHTML(banks, fromId) + '</div><input type="hidden" id="mStFromVal" value="' + esc(fromId) + '">' +
         '<label class="field"><span>Date</span><input type="date" id="mStDate" value="' + esc(lastDayOf(viewMonth)) + '"></label>' +
       '</div>',
-    onOpen: () => wirePicker($('#mStFrom'), $('#mStFromVal')),
+    onOpen: () => {
+      wirePicker($('#mStFrom'), $('#mStFromVal'));
+      const el = $('#mStAmt'); el.focus(); el.select();      // paying part of it is normal — invite a different figure
+    },
     actions: [
       { label: 'Cancel' },
       { label: 'Mark settled', kind: 'btn-primary', onClick: () => {
@@ -1420,8 +1576,8 @@ function expenseRowHTML(x) {
     ? nameOf(state.parties, x.party, 'Family')
     : nameOf(state.budgets, x.cat, 'Uncategorised');
   const bits = [dayLabel(x.date)];
-  if (x.account) bits.push(nameOf(state.accounts, x.account));
-  if (x.method) bits.push(nameOf(state.methods, x.method));
+  if (x.account) bits.push(nameOf(state.accounts, x.account, 'unknown account'));
+  if (x.method) bits.push(nameOf(state.methods, x.method, 'unknown method'));
   if (x.note) bits.push(x.note);
   return '<button class="entry" data-exp="' + x.id + '">' +
     '<div class="entry-main"><div class="entry-title">' + esc(title) +
@@ -1490,8 +1646,8 @@ function renderExpenseTable(rows) {
       '<td class="cat">' + esc(fam ? 'For ' + nameOf(state.parties, x.party, 'family')
                                    : nameOf(state.budgets, x.cat, 'Uncategorised')) + '</td>' +
       '<td class="note">' + (x.note ? esc(x.note) : '<span style="opacity:.4">—</span>') + '</td>' +
-      '<td class="meta" title="' + esc(nameOf(state.accounts, x.account)) + '">' +
-        esc(nameOf(state.accounts, x.account)) + '</td>' +
+      '<td class="meta" title="' + esc(nameOf(state.accounts, x.account, 'unknown account')) + '">' +
+        esc(nameOf(state.accounts, x.account, 'unknown account')) + '</td>' +
       '<td class="meta col-by">' + esc(nameOf(state.people, x.by, '—')) + '</td>' +
       '<td class="num">' + fmtxH(x.amount) + '</td>' +
     '</tr>';
@@ -1525,8 +1681,8 @@ function noteRowHTML(x) {
   const note = (x.note || '').trim();
   const cat = nameOf(state.budgets, x.cat, 'Uncategorised');
   const bits = [dayLabel(x.date)];
-  if (x.account) bits.push(nameOf(state.accounts, x.account));
-  if (x.method) bits.push(nameOf(state.methods, x.method));
+  if (x.account) bits.push(nameOf(state.accounts, x.account, 'unknown account'));
+  if (x.method) bits.push(nameOf(state.methods, x.method, 'unknown method'));
   if (!note) bits.push('no note');
   return '<button class="entry" data-exp="' + x.id + '">' +
     '<div class="entry-main"><div class="entry-title">' + esc(note || cat) + '</div>' +
@@ -1663,11 +1819,12 @@ function renderBanners() {
   }
 
   const openPast = Object.keys(state.months).filter(k =>
-    k < cur && !state.months[k].closed && (state.months[k].expenses.length || state.months[k].income.length)
+    k < cur && !state.months[k].closed && (state.months[k].expenses.length || state.months[k].income.length) &&
+    !state.dismissed['close:' + k]
   ).sort();
   if (openPast.length) {
     out.push({ key: 'close:' + openPast[0], text: monthLabel(openPast[0], true) + ' is still open.', cta: 'Close it', act: 'closePast', arg: openPast[0] });
-  } else if (new Date().getDate() === daysInMonth(cur) && curM && !curM.closed) {
+  } else if (new Date().getDate() === daysInMonth(cur) && curM && !curM.closed && !state.dismissed['close:' + cur]) {
     out.push({ key: 'close:' + cur, text: 'Last day of the month — time to close ' + monthLabel(cur, true) + '.', cta: 'Close', act: 'closePast', arg: cur });
   }
 
@@ -1773,6 +1930,8 @@ $('#addIncomeBtn').addEventListener('click', () => incomeModal());
 
 function incomeModal(existing) {
   const def = existing ? existing.amount : (state.defaultIncome || '');
+  // an entry lives in the month of its own date, which may not be the one on screen
+  const homeKey = existing ? monthKeyFromDateStr(existing.date) : viewMonth;
   openModal({
     title: existing ? 'Edit income' : 'Income for ' + monthLabel(viewMonth, true),
     body:
@@ -1791,28 +1950,36 @@ function incomeModal(existing) {
     actions: [
       existing
         ? { label: 'Delete', kind: 'btn-danger', onClick: () => {
-            const m = month(viewMonth);
+            const m = month(homeKey);
             if (m.closed) { toast('Month is closed'); return false; }
             tombstone(existing.id);
             m.income = m.income.filter(i => i.id !== existing.id);
-            save(); renderAllLight(); toast('Income deleted');
+            save(); renderAllLight();
+            toastUndo('Income deleted', () => restoreEntries('income', [existing]));
           } }
         : { label: 'Cancel' },
       { label: 'Save', kind: 'btn-primary', onClick: () => {
           const amt = parseFloat($('#mIncAmt').value);
           if (!(amt > 0)) { toast('Enter an amount'); return false; }
-          const m = month(viewMonth);
-          if (m.closed) { toast('Month is closed — reopen it first'); return false; }
+          const date = $('#mIncDate').value || viewMonth + '-01';
+          const key = monthKeyFromDateStr(date);
+          if (readMonth(key).closed) { toast(monthLabel(key, true) + ' is closed — reopen it first'); return false; }
+          if (existing && readMonth(homeKey).closed) { toast(monthLabel(homeKey, true) + ' is closed — reopen it first'); return false; }
           const rec = {
             id: existing ? existing.id : uid(),
             amount: amt,
             source: $('#mIncSrc').value.trim() || 'Income',
             account: $('#mIncAccVal').value,
-            date: $('#mIncDate').value || viewMonth + '-01'
+            date: date,
+            ts: Date.now()            // sync keeps the newer edit by this
           };
-          if (existing) m.income = m.income.map(i => i.id === rec.id ? rec : i);
-          else m.income.push(rec);
-          save(); renderAllLight(); toast('Income saved');
+          if (existing) {
+            const om = month(homeKey);
+            om.income = om.income.filter(i => i.id !== rec.id);
+          }
+          month(key).income.push(rec);
+          save(); renderAllLight();
+          toast(key === viewMonth ? 'Income saved' : 'Income saved in ' + monthLabel(key, true));
         } }
     ]
   });
@@ -1821,7 +1988,7 @@ function incomeModal(existing) {
 $('#incomeList').addEventListener('click', e => {
   const btn = e.target.closest('[data-income]');
   if (!btn) return;
-  const rec = byId(month(viewMonth).income, btn.dataset.income);
+  const rec = byId(readMonth(viewMonth).income, btn.dataset.income);
   if (rec) incomeModal(rec);
 });
 
@@ -1841,8 +2008,8 @@ function expenseActions(id) {
   const x = found.exp;
   const title = x.type === 'reimb' ? nameOf(state.parties, x.party, 'Family') : nameOf(state.budgets, x.cat, 'Uncategorised');
   const bits = [dayLabel(x.date)];
-  if (x.account) bits.push(nameOf(state.accounts, x.account));
-  if (x.method) bits.push(nameOf(state.methods, x.method));
+  if (x.account) bits.push(nameOf(state.accounts, x.account, 'unknown account'));
+  if (x.method) bits.push(nameOf(state.methods, x.method, 'unknown method'));
   if (x.note) bits.push(x.note);
   openModal({
     title: title + ' · ' + fmtx(x.amount),
@@ -1853,7 +2020,8 @@ function expenseActions(id) {
           if (m.closed) { toast('Month is closed'); return false; }
           tombstone(id);
           m.expenses = m.expenses.filter(e => e.id !== id);
-          save(); renderAllLight(); toast('Deleted');
+          save(); renderAllLight();
+          toastUndo('Expense deleted', () => restoreEntries('expenses', [x]));
         } },
       { label: 'Edit', kind: 'btn-primary', onClick: () => {
           if (state.months[found.key].closed) { toast('Month is closed'); return false; }
@@ -1868,7 +2036,8 @@ $('#recentList').addEventListener('click', e => {
 });
 
 $('#seeAllBtn').addEventListener('click', () => {
-  const exp = (month(viewMonth).expenses || []).slice().sort(sortExpenses);
+  // the same entries the list and its count show, so an active filter still applies
+  const exp = (readMonth(viewMonth).expenses || []).filter(matchesFilter).sort(sortExpenses);
   openModal({
     title: 'All expenses · ' + monthLabel(viewMonth, true),
     body: exp.length
@@ -1894,7 +2063,8 @@ function renderPickers() {
   const map = {};
   c.rows.forEach(r => { map[r.budget.id] = r; });
 
-  $('#catPicker').innerHTML = pickerHTML(state.budgets, $('#expCategory').value, b => {
+  const sel = $('#expCategory').value;
+  $('#catPicker').innerHTML = pickerHTML(state.budgets.filter(b => activeIn(b, key) || b.id === sel), sel, b => {
     const r = map[b.id];
     const left = r ? r.planned - r.spent : 0;
     if (r && r.planned > 0) return left >= 0 ? fmt(left) + ' left' : fmt(-left) + ' over';
@@ -1918,8 +2088,7 @@ wirePicker($('#methodPicker'), $('#expMethod'));
 
 /* ---------------- note autocomplete ----------------
    Shops repeat. Once a shop name has been typed, its first few letters should be
-   enough — and the entry it came from usually knows the category and the
-   account too, so offer those with it rather than making him pick again. */
+   enough. Picking a suggestion fills the note and nothing else. */
 function noteIndex() {
   const map = {};
   Object.keys(state.months).forEach(k => {
@@ -1929,11 +2098,7 @@ function noteIndex() {
       const key = n.toLowerCase();
       const e = map[key] || (map[key] = { note: n, count: 0, ts: 0 });
       e.count++;
-      if ((x.ts || 0) >= e.ts) {          // the newest spelling and fields win
-        e.ts = x.ts || 0; e.note = n;
-        e.type = x.type; e.cat = x.cat; e.party = x.party;
-        e.account = x.account; e.method = x.method;
-      }
+      if ((x.ts || 0) >= e.ts) { e.ts = x.ts || 0; e.note = n; }   // the newest spelling wins
     });
   });
   return Object.keys(map).map(k => map[k])
@@ -1960,12 +2125,9 @@ function renderNoteSuggest() {
     '<button type="button" class="chip suggest" data-note="' + i + '">' + esc(e.note) +
     (e.count > 1 ? '<em>×' + e.count + '</em>' : '') + '</button>').join('');
   host.hidden = !noteMatches.length;
-
-  $('#noteList').innerHTML = all.slice(0, 40)
-    .map(e => '<option value="' + esc(e.note) + '"></option>').join('');
 }
 
-$('#expNote').addEventListener('input', () => { renderNoteSuggest(); $('#noteFilled').hidden = true; });
+$('#expNote').addEventListener('input', renderNoteSuggest);
 $('#expNote').addEventListener('focus', renderNoteSuggest);
 
 $('#noteSuggest').addEventListener('click', e => {
@@ -1973,37 +2135,11 @@ $('#noteSuggest').addEventListener('click', e => {
   if (!btn) return;
   const hit = noteMatches[parseInt(btn.dataset.note, 10)];
   if (!hit) return;
+  /* only the note — the same shop can be vegetables on the card one day and
+     fruit on another card the next, so what was already picked for this entry stays */
   $('#expNote').value = hit.note;
-
-  // filling the rest is the point; say so, so a wrong guess is easy to spot
-  const filled = [];
-  if (!editingExpenseId) {
-    if (hit.type === 'reimb' && hit.party) {
-      setExpType('reimb');
-      $('#expParty').value = hit.party;
-      filled.push(nameOf(state.parties, hit.party));
-    } else if (hit.cat) {
-      setExpType('personal');
-      $('#expCategory').value = hit.cat;
-      filled.push(nameOf(state.budgets, hit.cat));
-    }
-    if (hit.account && accountById(hit.account)) {
-      $('#expAccount').value = hit.account;
-      filled.push(nameOf(state.accounts, hit.account));
-    }
-    if (hit.method && byId(state.methods, hit.method)) {
-      $('#expMethod').value = hit.method;
-      filled.push(nameOf(state.methods, hit.method));
-    }
-  }
-  renderPickers();
-  renderNoteSuggest();
-  const note = $('#noteFilled');
-  if (filled.length) {
-    note.textContent = 'Filled in from last time: ' + filled.join(' · ') + '. Change anything that is different.';
-    note.hidden = false;
-  }
-  $('#expAmount').focus();
+  $('#noteSuggest').hidden = true;
+  noteMatches = [];
 });
 
 function setExpType(t) {
@@ -2040,7 +2176,6 @@ function startEdit(x) {
   $('#expNote').value = x.note || '';
   $('#expSubmit').textContent = 'Update expense';
   $('#expCancel').hidden = false;
-  $('#noteFilled').hidden = true;
   $('#noteSuggest').hidden = true;
   switchView('add');
   renderPickers();
@@ -2066,11 +2201,33 @@ function resetForm() {
   $('#expSubmit').textContent = 'Save expense';
   $('#expCancel').hidden = true;
   $('#expError').hidden = true;
-  $('#noteFilled').hidden = true;
   $('#noteSuggest').hidden = true;
   renderPickers();
 }
 $('#expCancel').addEventListener('click', resetForm);
+
+let allowDuplicateOnce = false;
+function findTwin(r) {
+  return (readMonth(monthKeyFromDateStr(r.date)).expenses || []).filter(x =>
+    x.date === r.date && Math.abs((Number(x.amount) || 0) - Number(r.amount)) < 0.005 &&
+    (r.type === 'reimb' ? x.type === 'reimb' && x.party === r.party : x.type !== 'reimb' && x.cat === r.cat))[0] || null;
+}
+function duplicateModal(x) {
+  const what = x.type === 'reimb' ? 'for ' + nameOf(state.parties, x.party, 'family') : nameOf(state.budgets, x.cat, 'Uncategorised');
+  openModal({
+    title: 'Already entered?',
+    body: '<p>You already have <strong>' + esc(fmtx(x.amount) + ' ' + what) + '</strong> on ' + esc(dayLabel(x.date)) +
+      (x.note ? ' — “' + esc(x.note) + '”' : '') + (x.account ? ', from ' + esc(nameOf(state.accounts, x.account)) : '') + '.</p>' +
+      '<p>If this is a second, separate purchase, add it anyway.</p>',
+    actions: [
+      { label: 'Don’t add' },
+      { label: 'Add anyway', kind: 'btn-primary', onClick: () => {
+          allowDuplicateOnce = true;
+          setTimeout(() => $('#expenseForm').requestSubmit(), 0);
+        } }
+    ]
+  });
+}
 
 $('#expenseForm').addEventListener('submit', e => {
   e.preventDefault();
@@ -2085,8 +2242,16 @@ $('#expenseForm').addEventListener('submit', e => {
   if (!$('#expAccount').value) return fail('Pick which account it came from.');
 
   const key = monthKeyFromDateStr(date);
+  if (readMonth(key).closed) return fail(monthLabel(key, true) + ' is closed. Reopen it to add expenses.');
+
+  /* the same amount, day and category is usually the same purchase entered
+     twice — from both phones, or by hand and through the assistant. Ask once. */
+  if (!editingExpenseId && !allowDuplicateOnce) {
+    const twin = findTwin({ type: expType, cat: $('#expCategory').value, party: $('#expParty').value, amount: amt, date: date });
+    if (twin) { duplicateModal(twin); return; }
+  }
+  allowDuplicateOnce = false;
   const m = month(key);
-  if (m.closed) return fail(monthLabel(key, true) + ' is closed. Reopen it to add expenses.');
 
   const rec = {
     id: editingExpenseId || uid(),
@@ -2109,8 +2274,10 @@ $('#expenseForm').addEventListener('submit', e => {
       rec.ts = Date.now();
       rec.by = found.exp.by || state.me;
       state.months[found.key].expenses = state.months[found.key].expenses.filter(x => x.id !== editingExpenseId);
-      m.expenses.push(rec);
+    } else {
+      rec.id = uid();       // deleted since the edit began — keep what was typed, under an id no tombstone holds
     }
+    m.expenses.push(rec);
     toast('Expense updated');
   } else {
     m.expenses.push(rec);
@@ -2133,15 +2300,21 @@ $('#expenseForm').addEventListener('submit', e => {
 /* ---------------- fixed bills, one tap ---------------- */
 $('#fixedBillsBtn').addEventListener('click', () => {
   const c = computeMonth(viewMonth);
-  const m = month(viewMonth);
-  if (m.closed) { toast('Month is closed — reopen it first'); return; }
+  if (c.closed) { toast('Month is closed — reopen it first'); return; }
 
   const due = c.rows.filter(r => r.budget.fixed && r.planned > 0 && r.spent <= 0);
   if (!due.length) {
     toast('All fixed bills for this month are already logged');
     return;
   }
-  const accId = (state.accounts[0] || {}).id || '';
+  /* start from whatever the last batch of fixed bills was paid with, since
+     these go out the same way month after month — both stay changeable */
+  let last = null;
+  Object.keys(state.months).forEach(k => (state.months[k].expenses || []).forEach(x => {
+    if (x.note === 'Fixed bill' && (!last || (x.ts || 0) > (last.ts || 0))) last = x;
+  }));
+  const accId = (last && accountById(last.account) ? last.account : (state.accounts[0] || {}).id) || '';
+  const metId = (last && byId(state.methods, last.method) ? last.method : (state.methods[0] || {}).id) || '';
   openModal({
     title: 'Log fixed bills · ' + monthLabel(viewMonth, true),
     body: '<p>Tick what you have paid. Amounts are pre-filled from your plan — edit any that differ.</p>' +
@@ -2153,12 +2326,19 @@ $('#fixedBillsBtn').addEventListener('click', () => {
           '<input type="number" inputmode="decimal" step="1" min="0" value="' + r.planned + '" data-fbamt="' + r.budget.id + '">' +
         '</label>').join('') +
       '<span class="field-label">Paid from</span><div class="cat-picker compact" id="fbAcc">' +
-        pickerHTML(state.accounts, accId) + '</div><input type="hidden" id="fbAccVal" value="' + esc(accId) + '">',
-    onOpen: () => wirePicker($('#fbAcc'), $('#fbAccVal')),
+        pickerHTML(state.accounts, accId) + '</div><input type="hidden" id="fbAccVal" value="' + esc(accId) + '">' +
+      '<span class="field-label">How</span><div class="cat-picker compact" id="fbMet">' +
+        pickerHTML(state.methods, metId) + '</div><input type="hidden" id="fbMetVal" value="' + esc(metId) + '">',
+    onOpen: () => {
+      wirePicker($('#fbAcc'), $('#fbAccVal'));
+      wirePicker($('#fbMet'), $('#fbMetVal'));
+    },
     actions: [
       { label: 'Cancel' },
       { label: 'Log them', kind: 'btn-primary', onClick: () => {
           const acc = $('#fbAccVal').value;
+          const met = $('#fbMetVal').value;
+          if (!acc) { toast('Pick which account they came from'); return false; }
           let n = 0, total = 0;
           $$('[data-fb]').forEach(cb => {
             if (!cb.checked) return;
@@ -2168,7 +2348,7 @@ $('#fixedBillsBtn').addEventListener('click', () => {
             month(viewMonth).expenses.push({
               id: uid(), type: 'personal', cat: id, party: null, amount: amt,
               date: viewMonth + '-01', note: 'Fixed bill', account: acc,
-              method: (state.methods[0] || {}).id || '', by: state.me, ts: Date.now()
+              method: met, by: state.me, ts: Date.now()
             });
             n++; total += amt;
           });
@@ -2187,7 +2367,7 @@ $('#reviewBtn').addEventListener('click', () => reviewModal(viewMonth));
 $('#replanBtn').addEventListener('click', replanModal);
 
 $('#closeMonthBtn').addEventListener('click', () => {
-  const m = month(viewMonth);
+  const m = readMonth(viewMonth);       // only looking — Close month itself creates it
   if (m.closed) {
     openModal({
       title: 'Reopen ' + monthLabel(viewMonth, true) + '?',
@@ -2227,6 +2407,14 @@ function closeMonthModal() {
     body: body,
     actions: [
       { label: 'Not yet' },
+      // only when the assistant is set up; it reads, it does not close the month
+      window.BPAgent && window.BPAgent.ready()
+        ? { label: 'Summarise', onClick: () => {
+            const key = viewMonth;
+            setTimeout(() => window.BPAgent.askAbout('Summarise ' + monthLabel(key, true) + ' for me: where the money went, ' +
+              'which categories ran over or under budget, how it compares with the month before, and one specific thing to change next month.'), 0);
+          } }
+        : null,
       { label: 'Close month', kind: 'btn-primary', onClick: () => {
           const m = month(viewMonth);
           m.closed = true;
@@ -2390,9 +2578,11 @@ function repayModal(existing) {
       existing
         ? { label: 'Delete', kind: 'btn-danger', onClick: () => {
             const m = month(monthKeyFromDateStr(existing.date));
+            if (m.closed) { toast('That month is closed — reopen it first'); return false; }
             tombstone(existing.id);
             m.repayments = m.repayments.filter(r => r.id !== existing.id);
-            save(); renderAllLight(); toast('Entry deleted');
+            save(); renderAllLight();
+            toastUndo('Entry deleted', () => restoreEntries('repayments', [existing]));
           } }
         : { label: 'Cancel' },
       { label: 'Save', kind: 'btn-primary', onClick: () => {
@@ -2405,16 +2595,19 @@ function repayModal(existing) {
           if (m.closed) { toast(monthLabel(key, true) + ' is closed'); return false; }
           if (existing) {
             const om = month(monthKeyFromDateStr(existing.date));
+            if (om.closed) { toast(monthLabel(monthKeyFromDateStr(existing.date), true) + ' is closed'); return false; }
             om.repayments = om.repayments.filter(r => r.id !== existing.id);
           }
-          m.repayments.push({
+          const rec = {
             id: existing ? existing.id : uid(),
             party: $('#mRepPartyVal').value,
             amount: amt, date: date,
             account: $('#mRepAccVal').value,
             note: $('#mRepNote').value.trim(),
             ts: Date.now()
-          });
+          };
+          if (existing && existing.adjust) rec.adjust = true;   // a settle-up stays a settle-up
+          m.repayments.push(rec);
           save(); renderAllLight(); toast('Recorded ' + fmtx(amt));
         } }
     ]
@@ -2485,7 +2678,7 @@ function runSearch(term) {
   const q = term.trim().toLowerCase();
   const wrap = $('#searchResults');
   $('#searchClear').hidden = !q;
-  $('#insightsGrid').hidden = !!q;
+  showInsightParts(!!q);
   if (!q) { wrap.hidden = true; return; }
 
   const num = parseFloat(q.replace(/[^0-9.]/g, ''));
@@ -2669,12 +2862,165 @@ $('#biggestList').addEventListener('click', e => {
   const btn = e.target.closest('[data-exp]');
   if (btn) expenseActions(btn.dataset.exp);
 });
-$('#insPrev').addEventListener('click', () => goMonth(monthShift(viewMonth, -1)));
-$('#insNext').addEventListener('click', () => goMonth(monthShift(viewMonth, 1)));
+/* the arrows step a month, or a whole year in the year view */
+$('#insPrev').addEventListener('click', () => insMode === 'year' ? stepYear(-1) : goMonth(monthShift(viewMonth, -1)));
+$('#insNext').addEventListener('click', () => insMode === 'year' ? stepYear(1) : goMonth(monthShift(viewMonth, 1)));
+
+/* ------------------------------------------------------------
+   THE YEAR
+
+   Twelve months at once: what came in, what went, what was kept; each
+   month's income against spending; and every category against its own
+   budget, month by month, so a habit shows as a run of dots — "grocery has
+   been over every month since June". A year is Jan–Dec or Apr–Mar
+   (Setup → Year view). Closed months are judged by the plan they were
+   closed with, exactly as the Month screen judges them.
+   ------------------------------------------------------------ */
+let insMode = 'month';
+let insYearStart = null;          // first month of the year on screen, e.g. '2026-04'
+
+function yearStartOf(key) {
+  const s = state.yearStart === 4 ? 4 : 1;
+  const y = +key.slice(0, 4), m = +key.slice(5, 7);
+  return (m >= s ? y : y - 1) + '-' + pad2(s);
+}
+const yearMonths = start => Array.from({ length: 12 }, (_, i) => monthShift(start, i));
+function yearLabel(start) {
+  const y = +start.slice(0, 4);
+  return start.slice(5) === '01' ? String(y) : 'FY ' + y + '–' + String(y + 1).slice(2);
+}
+function stepYear(n) {
+  insYearStart = monthShift(insYearStart || yearStartOf(viewMonth), 12 * n);
+  renderInsights();
+}
+
+/* which parts of Insights show — the month's, the year's, or search results */
+function showInsightParts(searching) {
+  const year = insMode === 'year';
+  $('#statStrip').hidden = year;
+  $('#insightsGrid').hidden = searching || year;
+  $('#yearView').hidden = searching || !year;
+}
+
+$('#insMode').addEventListener('click', e => {
+  const b = e.target.closest('[data-mode]');
+  if (!b || b.dataset.mode === insMode) return;
+  insMode = b.dataset.mode;
+  $$('#insMode .seg-btn').forEach(x => x.classList.toggle('active', x === b));
+  if (insMode === 'year') insYearStart = yearStartOf(viewMonth);   // the year of the month you were on
+  window.BPCharts.hideTip();
+  renderInsights();
+});
+
+const MONTH_INITIAL = ['J', 'F', 'M', 'A', 'M', 'J', 'J', 'A', 'S', 'O', 'N', 'D'];
+const hasEntries = k => { const m = state.months[k]; return !!(m && (m.expenses.length || m.income.length)); };
+
+function renderYear() {
+  if (!insYearStart) insYearStart = yearStartOf(viewMonth);
+  const keys = yearMonths(insYearStart);
+  const cur = monthKeyOf(new Date());
+  const counted = keys.filter(k => k <= cur && hasEntries(k));     // months that have actually happened, with data
+  const cs = {};
+  keys.forEach(k => { cs[k] = computeMonth(k); });
+  $('#insMonth').textContent = yearLabel(insYearStart);
+
+  /* ---- four headline numbers ---- */
+  const income = counted.reduce((a, k) => a + cs[k].income, 0);
+  const spent = counted.reduce((a, k) => a + cs[k].spent, 0);
+  const saved = counted.reduce((a, k) => a + monthMoney(k).net, 0);
+  const tiles = [
+    ['Came in', income > 0 ? fmt(income) : '—', counted.length ? counted.length + ' month' + (counted.length === 1 ? '' : 's') + ' so far' : 'nothing yet'],
+    ['Spent', spent > 0 ? fmt(spent) : '—', counted.length ? fmt(spent / counted.length) + ' a month on average' : 'nothing yet'],
+    ['Saved', counted.length ? (saved < 0 ? '−' : '') + fmt(Math.abs(saved)) : '—', saved < 0 ? 'more went out than came in' : 'what your accounts gained'],
+    ['Saving rate', income > 0 ? Math.round((saved / income) * 100) + '%' : '—', income > 0 ? 'of what came in' : 'needs income entries']
+  ];
+  $('#yearStrip').innerHTML = tiles.map(t =>
+    '<div class="tile"><span class="label">' + t[0] + '</span>' +
+    '<strong>' + rs(t[1]) + '</strong><span class="sub">' + esc(t[2]) + '</span></div>').join('');
+
+  /* ---- month by month: income against spending, all twelve slots ---- */
+  window.BPCharts.trend($('#chartYearTrend'),
+    keys.map(k => ({ label: monthShortLabel(k), income: cs[k].income, spent: cs[k].spent, key: k })),
+    { keepAll: true, aria: 'Income versus spending, each month of ' + yearLabel(insYearStart),
+      emptyMsg: 'Nothing recorded in ' + yearLabel(insYearStart) + ' yet.' });
+
+  /* ---- where it went: the year's categories, ranked ---- */
+  const byCat = {};
+  counted.forEach(k => cs[k].rows.forEach(r => {
+    if (r.spent > 0) (byCat[r.budget.id] = byCat[r.budget.id] || { label: r.budget.name, value: 0 }).value += r.spent;
+  }));
+  $('#yearCatsSub').textContent = yearLabel(insYearStart) + ', by category · ' + fmt(spent) + ' in all';
+  window.BPCharts.ranked($('#chartYearCats'),
+    Object.keys(byCat).map(id => ({ label: byCat[id].label, value: byCat[id].value,
+      sub: spent > 0 ? Math.round((byCat[id].value / spent) * 100) + '% of the year' : '' })),
+    { aria: 'Spending by category over the year', emptyMsg: 'No spending recorded this year yet.' });
+
+  renderYearGrid(keys, cs, cur);
+}
+
+/* One row per category, one dot per month. Status is carried by SHAPE as well
+   as colour — an empty ring, a half dot, a full dot — because the red and the
+   grey are hard to tell apart for red-green colour blindness. */
+function renderYearGrid(keys, cs, cur) {
+  const STATUS = { under: 'under budget', near: 'near the budget', over: 'over budget', none: 'not due', fut: 'no data yet' };
+  const rows = state.budgets.filter(b => !b.track).map(b => {
+    let over = 0, spentAll = 0, planAll = 0;
+    const cells = keys.map(k => {
+      const r = cs[k].rows.filter(x => x.budget.id === b.id)[0] || { planned: 0, spent: 0 };
+      let st;
+      if (k > cur || !hasEntries(k)) st = 'fut';
+      else if (r.planned <= 0) st = r.spent > 0 ? 'over' : 'none';
+      else st = r.spent > r.planned ? 'over' : r.spent / r.planned > 0.85 ? 'near' : 'under';
+      if (st !== 'fut') { spentAll += r.spent; planAll += r.planned; }
+      if (st === 'over') over++;
+      return { k: k, st: st, spent: r.spent, planned: r.planned };
+    });
+    return { b: b, cells: cells, over: over, spent: spentAll, diff: spentAll - planAll, used: spentAll > 0 || planAll > 0 };
+  }).filter(r => r.used)
+    // the categories that keep running over come first
+    .sort((a, b) => b.over - a.over || b.spent - a.spent);
+
+  if (!rows.length) {
+    $('#yearGrid').innerHTML = '<p class="empty">No budgeted spending in ' + esc(yearLabel(insYearStart)) + ' yet.</p>';
+    return;
+  }
+  const head = '<tr><th class="yname" scope="col"><span class="sr">Category</span></th>' +
+    keys.map(k => '<th scope="col" title="' + esc(monthLabel(k, true)) + '">' + MONTH_INITIAL[+k.slice(5) - 1] + '</th>').join('') +
+    '<th class="ytot" scope="col">vs plan</th></tr>';
+  const body = rows.map(r => '<tr><th class="yname" scope="row" title="' + esc(r.b.name) + '">' + esc(r.b.name) + '</th>' +
+    r.cells.map(c => {
+      const label = r.b.name + ', ' + monthLabel(c.k, true) + ': ' + STATUS[c.st] +
+        (c.st === 'fut' ? '' : ' — spent ' + fmt(c.spent) + (c.planned > 0 ? ' of ' + fmt(c.planned) : ', no budget that month'));
+      const tip = '<b>' + esc(r.b.name) + ' · ' + esc(monthLabel(c.k)) + '</b><br>' + (c.st === 'fut' ? 'No data yet'
+        : 'Spent ' + esc(fmt(c.spent)) + (c.planned > 0 ? ' of ' + esc(fmt(c.planned)) : '') +
+          (c.planned > 0 && c.spent > c.planned ? '<br>Over by ' + esc(fmt(c.spent - c.planned)) : '') +
+          (c.planned <= 0 && c.spent > 0 ? '<br>Not budgeted that month' : ''));
+      return '<td><button type="button" class="yc ' + c.st + '" data-ymonth="' + c.k + '" aria-label="' + esc(label) + '"' +
+        (c.st === 'fut' ? ' disabled' : '') + ' data-tip="' + esc(tip) + '"></button></td>';
+    }).join('') +
+    '<td class="ytot" title="' + esc(r.diff > 0 ? fmt(r.diff) + ' over plan this year' : fmt(-r.diff) + ' under plan this year') + '">' +
+      (Math.abs(r.diff) < 1 ? '±0' : (r.diff > 0 ? '+' : '−') + window.BPCharts.short(Math.abs(r.diff))) + '</td></tr>').join('');
+
+  $('#yearGrid').innerHTML =
+    '<table class="ygrid"><thead>' + head + '</thead><tbody>' + body + '</tbody></table>' +
+    '<p class="ylegend"><span><i class="yc under"></i>under</span><span><i class="yc near"></i>near</span>' +
+    '<span><i class="yc over"></i>over</span><span><i class="yc none"></i>not due</span><span><i class="yc fut"></i>no data</span></p>';
+  window.BPCharts.tips($('#yearGrid'));
+}
+
+/* a dot opens that month */
+$('#yearGrid').addEventListener('click', e => {
+  const c = e.target.closest('[data-ymonth]');
+  if (!c || c.disabled) return;
+  goMonth(c.dataset.ymonth);
+  switchView('month');
+});
 
 function renderInsights() {
   if ($('#view-insights').hidden) return;   // charts need real widths
   if ($('#searchBox').value.trim()) runSearch($('#searchBox').value);
+  else showInsightParts(false);
+  if (insMode === 'year') { renderYear(); return; }
   $('#insMonth').textContent = monthLabel(viewMonth, true);
 
   const months = [];
@@ -2797,28 +3143,35 @@ $('#historyList').addEventListener('click', e => {
    ============================================================ */
 function renderSetup() {
   const cur = monthKeyOf(new Date());
-  const monthly = state.budgets.filter(b => (b.everyMonths || 1) === 1).reduce((a, b) => a + b.amount, 0);
-  const total = monthAmortizedTotal();
+  // the plan is the one for the month on screen; every change here applies from that month on
+  const plan = budgetsIn(viewMonth);
+  const monthly = plan.filter(b => (b.everyMonths || 1) === 1).reduce((a, b) => a + amountIn(b, viewMonth), 0);
+  const total = monthAmortizedTotal(viewMonth);
+  $('#planHead').textContent = 'Budget plan · ' + monthLabel(viewMonth, true);
   $('#planSummary').textContent =
+    'Changes apply from ' + monthLabel(viewMonth, true) + ' on; earlier months keep their plan. ' +
+    'Pick another month on the Month screen. ' +
     fmt(monthly) + ' every month, ' + fmt(total - monthly) + '/mo set aside for periodic bills — ' +
     fmt(total) + ' true monthly cost.';
 
-  $('#budgetList').innerHTML = state.budgets.map(b => {
+  $('#budgetList').innerHTML = plan.map(b => {
     const per = (b.everyMonths || 1) > 1
-      ? 'every ' + b.everyMonths + ' months · next ' + monthLabel(nextDue(b, cur)) + ' · ' + fmt(amortized(b)) + '/mo'
+      ? 'every ' + b.everyMonths + ' months · next ' + monthLabel(nextDue(b, cur)) + ' · ' + fmt(amortized(b, viewMonth)) + '/mo'
       : 'monthly';
+    const span = b.from && b.from === b.until ? ' · only ' + monthLabel(b.from)
+      : (b.from ? ' · from ' + monthLabel(b.from) : '') + (b.until ? ' · until ' + monthLabel(b.until) : '');
     return '<div class="budget-row">' +
-      '<div class="bname">' + esc(b.name) + '<small>' + per + (b.fixed ? ' · fixed bill' : '') + '</small></div>' +
-      '<input type="number" inputmode="decimal" step="1" min="0" value="' + b.amount + '" data-amt="' + b.id + '" aria-label="Budget for ' + esc(b.name) + '">' +
+      '<div class="bname">' + esc(b.name) + '<small>' + per + (b.fixed ? ' · fixed bill' : '') + span + '</small></div>' +
+      '<input type="number" inputmode="decimal" step="1" min="0" value="' + amountIn(b, viewMonth) + '" data-amt="' + b.id + '" aria-label="Budget for ' + esc(b.name) + '">' +
       '<button class="icon-btn" data-editcat="' + b.id + '" aria-label="Edit ' + esc(b.name) + '">⋯</button>' +
       '<button class="icon-btn" data-delcat="' + b.id + '" aria-label="Delete ' + esc(b.name) + '">×</button>' +
       '</div>';
-  }).join('');
+  }).join('') || '<p class="empty">Nothing planned for ' + monthLabel(viewMonth, true) + ' — add a category.</p>';
 
   $('#accountList').innerHTML = state.accounts.map(a => {
     const kind = a.type === 'card'
       ? 'credit card · bills on the ' + ord(a.billDay) + ', due the ' + ord(a.dueDay)
-      : a.type === 'cash' ? 'cash' : 'bank account';
+      : (a.type === 'cash' ? 'cash' : 'bank account') + (a.saving ? ' · savings' : '');
     const open = Number(a.opening) || 0;
     const start = open === 0 ? 'no starting balance set'
       : (a.type === 'card' ? fmt(Math.abs(open)) + ' owed' : fmt(open)) +
@@ -2832,10 +3185,12 @@ function renderSetup() {
   $('#partySetupList').innerHTML = simpleRows(state.parties, 'par');
 
   $('#defaultIncome').value = state.defaultIncome || '';
+  $$('#yearStartSeg .seg-btn').forEach(b => b.classList.toggle('active', +b.dataset.ys === (state.yearStart === 4 ? 4 : 1)));
   $('#lastBackup').textContent = state.lastBackup
     ? 'Last backup: ' + new Date(state.lastBackup).toLocaleString(CUR.locale)
     : 'No backup taken yet.';
   renderDriveBox();
+  if (window.BPAgent) window.BPAgent.renderSetupBox($('#aiBox'));
 }
 
 function simpleRows(list, kind) {
@@ -2940,6 +3295,14 @@ function accountModal(a) {
             '<button type="button" class="seg-btn' + (t === type ? ' active' : '') + '" data-type="' + t + '">' +
             (t === 'bank' ? 'Bank' : t === 'card' ? 'Credit card' : 'Cash') + '</button>').join('') +
         '</div>' +
+        '<div id="mAccUseBox"' + (type === 'card' ? ' hidden' : '') + '>' +
+          '<span class="field-label">Use</span>' +
+          '<div class="seg" id="mAccUse">' +
+            [['spend', 'Spending'], ['save', 'Saving']].map(u =>
+              '<button type="button" class="seg-btn' + ((u[0] === 'save') === !!(a && a.saving) ? ' active' : '') + '" data-use="' + u[0] + '">' + u[1] + '</button>').join('') +
+          '</div>' +
+          '<p class="hint">Saving accounts are left out of Available to spend and shown on their own.</p>' +
+        '</div>' +
         '<div id="mAccCard"' + (type === 'card' ? '' : ' hidden') + '>' +
           '<div class="field-row">' +
             '<label class="field"><span>Bill generated on</span><input type="number" id="mAccBill" inputmode="numeric" min="1" max="28" value="' + (a && a.billDay || 17) + '"></label>' +
@@ -2961,6 +3324,11 @@ function accountModal(a) {
         $$('#mAccType .seg-btn').forEach(x => x.classList.remove('active'));
         b.classList.add('active');
         $('#mAccCard').hidden = b.dataset.type !== 'card';
+        $('#mAccUseBox').hidden = b.dataset.type === 'card';
+      }));
+      $$('#mAccUse .seg-btn').forEach(b => b.addEventListener('click', () => {
+        $$('#mAccUse .seg-btn').forEach(x => x.classList.remove('active'));
+        b.classList.add('active');
       }));
     },
     actions: [
@@ -2973,6 +3341,8 @@ function accountModal(a) {
           const t = $('#mAccType .seg-btn.active').dataset.type;
           const rec = a || { id: uid() };
           rec.name = name; rec.type = t;
+          if (t !== 'card' && $('#mAccUse .seg-btn.active').dataset.use === 'save') rec.saving = true;
+          else delete rec.saving;   // a card is always spending
           if (t === 'card') {
             rec.billDay = Math.min(28, Math.max(1, parseInt($('#mAccBill').value, 10) || 17));
             rec.dueDay = Math.min(28, Math.max(1, parseInt($('#mAccDue').value, 10) || 6));
@@ -2999,8 +3369,8 @@ function commitBudget(inp, redraw) {
   if (raw === '') return;                      // an empty box is mid-edit, not zero
   const n = parseFloat(raw);
   if (!isFinite(n) || n < 0) return;
-  if (n === b.amount) return;
-  b.amount = n;
+  if (n === amountIn(b, viewMonth)) return;
+  setAmountFrom(b, viewMonth, n);
   save();
   renderMonth();
   if (redraw) renderSetup();
@@ -3029,6 +3399,15 @@ $('#budgetList').addEventListener('click', e => {
 });
 $('#addCatBtn').addEventListener('click', () => categoryModal(null));
 
+$('#yearStartSeg').addEventListener('click', e => {
+  const b = e.target.closest('[data-ys]');
+  if (!b || +b.dataset.ys === state.yearStart) return;
+  state.yearStart = +b.dataset.ys;
+  insYearStart = null;                 // the year view recalculates from the month on screen
+  save(); renderSetup();
+  toast(state.yearStart === 4 ? 'Year view: April to March' : 'Year view: January to December');
+});
+
 $('#defaultIncome').addEventListener('change', () => {
   state.defaultIncome = Math.max(0, parseFloat($('#defaultIncome').value) || 0);
   save();
@@ -3044,7 +3423,8 @@ function categoryModal(b) {
     body:
       '<div class="form">' +
         '<label class="field"><span>Name</span><input type="text" id="mCatName" maxlength="34" value="' + esc(b ? b.name : '') + '"></label>' +
-        '<label class="field"><span>Amount per occurrence</span><input type="number" id="mCatAmt" inputmode="decimal" step="1" min="0" value="' + (b ? b.amount : '') + '"></label>' +
+        '<label class="field"><span>Amount per occurrence <em>· from ' + esc(monthLabel(viewMonth, true)) + ' on</em></span>' +
+        '<input type="number" id="mCatAmt" inputmode="decimal" step="1" min="0" value="' + (b ? amountIn(b, viewMonth) : '') + '"></label>' +
         '<div class="field-row">' +
           '<label class="field"><span>Repeats every (months)</span><input type="number" id="mCatEvery" inputmode="numeric" step="1" min="1" max="12" value="' + every + '"></label>' +
           '<label class="field"><span>Next due month</span><input type="month" id="mCatAnchor" value="' + anchor + '"></label>' +
@@ -3053,6 +3433,8 @@ function categoryModal(b) {
           '<span class="cr-name">Fixed bill<small>Appears in “Log fixed bills” for one-tap entry</small></span></label>' +
         '<label class="check-row"><input type="checkbox" id="mCatTrack"' + (b && b.track ? ' checked' : '') + '>' +
           '<span class="cr-name">No budget — just track<small>Records the spending and never counts as over budget</small></span></label>' +
+        (isNew ? '<label class="check-row"><input type="checkbox" id="mCatOnce">' +
+          '<span class="cr-name">Only ' + esc(monthLabel(viewMonth, true)) + '<small>A one-off — it will not carry into later months</small></span></label>' : '') +
         '<p class="hint">Use 1 for a normal monthly budget, 2 for EB, 3 for the wifi bill.</p>' +
       '</div>',
     actions: [
@@ -3069,8 +3451,16 @@ function categoryModal(b) {
           const an = $('#mCatAnchor').value || cur;
           const fixed = $('#mCatFixed').checked;
           const track = $('#mCatTrack').checked;
-          if (isNew) state.budgets.push({ id: uid(), name: name, amount: track ? 0 : amt, everyMonths: ev, anchor: an, fixed: fixed, track: track });
-          else { b.name = name; b.amount = track ? 0 : amt; b.everyMonths = ev; b.anchor = an; b.fixed = fixed; b.track = track; }
+          if (isNew) {
+            // a new category starts in the month on screen, so earlier months never see it
+            const nb = { id: uid(), name: name, amount: track ? 0 : amt, everyMonths: ev, anchor: an, fixed: fixed, track: track, from: viewMonth };
+            if ($('#mCatOnce').checked) nb.until = viewMonth;
+            state.budgets.push(nb);
+          } else {
+            b.name = name; b.everyMonths = ev; b.anchor = an; b.fixed = fixed; b.track = track;
+            const n = track ? 0 : amt;
+            if (n !== amountIn(b, viewMonth)) setAmountFrom(b, viewMonth, n);
+          }
           save(); renderSetup(); renderMonth(); renderPickers(); toast('Saved');
         } }
     ]
@@ -3088,7 +3478,7 @@ function categoryModal(b) {
    other device would hand it straight back.
    ------------------------------------------------------------ */
 function mergeCategoryModal(from) {
-  const others = state.budgets.filter(b => b.id !== from.id);
+  const others = budgetsIn(viewMonth).filter(b => b.id !== from.id);
   if (!others.length) { toast('Nothing to merge into'); return; }
 
   let used = 0;
@@ -3107,7 +3497,7 @@ function mergeCategoryModal(from) {
       '<input type="hidden" id="mMergeToVal" value="' + esc(target) + '">' +
       '<label class="check-row" style="margin-top:14px"><input type="checkbox" id="mMergeBudget" checked>' +
         '<span class="cr-name">Add the budgets together<small>' +
-        fmt(from.amount) + ' joins whatever the other category is set to</small></span></label>' +
+        fmt(amountIn(from, viewMonth)) + ' joins whatever the other category is set to</small></span></label>' +
       '<div class="form"><label class="field"><span>Call it</span>' +
         '<input type="text" id="mMergeName" maxlength="34" value="' + esc(nameOf(state.budgets, target)) + '"></label></div>',
     onOpen: () => {
@@ -3137,7 +3527,7 @@ function mergeCategoryModal(from) {
             }
           });
 
-          if (addBudget) to.amount = (Number(to.amount) || 0) + (Number(from.amount) || 0);
+          if (addBudget) setAmountFrom(to, viewMonth, amountIn(to, viewMonth) + amountIn(from, viewMonth));
           const newName = $('#mMergeName').value.trim();
           if (newName) to.name = newName;
           state.budgets = state.budgets.filter(b => b.id !== from.id);
@@ -3150,22 +3540,33 @@ function mergeCategoryModal(from) {
   });
 }
 
+/* Deleting removes a category from the month on screen onward. Earlier months
+   keep it — its budget and its expenses — exactly as they were. Only a category
+   that never ran before this month is removed outright. */
 function confirmDeleteCategory(b) {
+  const key = viewMonth;
+  const outright = !!b.from && b.from >= key;
   let used = 0;
   Object.keys(state.months).forEach(k => {
-    used += state.months[k].expenses.filter(x => x.cat === b.id).length;
+    if (outright || k >= key) used += state.months[k].expenses.filter(x => x.cat === b.id).length;
   });
   setTimeout(() => openModal({
     title: 'Delete ' + b.name + '?',
-    body: '<p>' + (used
-      ? used + ' recorded expense' + (used === 1 ? '' : 's') + ' will stay in your history, grouped under "Uncategorised".'
-      : 'No expenses use this category.') + '</p>',
+    body: '<p>' + (outright
+        ? 'It is removed completely — it was not used before ' + esc(monthLabel(key, true)) + '.'
+        : 'It is removed from ' + esc(monthLabel(key, true)) + ' on. Earlier months keep it, with its budget and expenses.') + '</p>' +
+      (used ? '<p>' + used + ' expense' + (used === 1 ? '' : 's') + ' from ' + esc(monthLabel(key, true)) + ' on ' +
+        (outright ? 'will show as "Uncategorised".' : 'stay listed under ' + esc(b.name) + ', with no budget.') + '</p>' : ''),
     actions: [
       { label: 'Keep' },
       { label: 'Delete', kind: 'btn-danger', onClick: () => {
-          state.budgets = state.budgets.filter(x => x.id !== b.id);
-          tombstone(b.id);          // or the next sync hands it straight back
-          save(); renderAll(); toast('Category deleted');
+          if (outright) {
+            state.budgets = state.budgets.filter(x => x.id !== b.id);
+            tombstone(b.id);          // or the next sync hands it straight back
+          } else {
+            b.until = monthShift(key, -1);
+          }
+          save(); renderAll(); toast(outright ? 'Category deleted' : b.name + ' removed from ' + monthLabel(key, true) + ' on');
         } }
     ]
   }), 0);
@@ -3192,19 +3593,35 @@ $('#backupBtn').addEventListener('click', () => {
 });
 
 $('#csvBtn').addEventListener('click', () => {
-  const rows = [['Month', 'Date', 'Type', 'Category / Person', 'Amount', 'Account', 'Method', 'Note']];
+  /* Every kind of entry, so the file can be checked line by line against a bank
+     statement. Money that only moves between your own accounts — transfers and
+     card settlements — names both sides, and is never spending. */
+  const rows = [['Month', 'Date', 'Type', 'Category / Person', 'Amount', 'Account', 'To account', 'Method', 'Note']];
+  const acct = id => nameOf(state.accounts, id);
   Object.keys(state.months).sort().forEach(k => {
     const m = state.months[k];
-    const bydate = (a, b) => a.date < b.date ? -1 : 1;
-    m.income.slice().sort(bydate).forEach(x =>
-      rows.push([k, x.date, 'income', x.source || 'Income', x.amount, nameOf(state.accounts, x.account), '', '']));
-    m.expenses.slice().sort(bydate).forEach(x =>
-      rows.push([k, x.date, x.type === 'reimb' ? 'family-paid' : 'expense',
+    const out = [];
+    (m.income || []).forEach(x =>
+      out.push([k, x.date, 'income', x.source || 'Income', x.amount, acct(x.account), '', '', '']));
+    (m.expenses || []).forEach(x =>
+      out.push([k, x.date, x.type === 'reimb' ? 'family-paid' : 'expense',
         x.type === 'reimb' ? nameOf(state.parties, x.party, 'Family') : nameOf(state.budgets, x.cat, 'Uncategorised'),
-        x.amount, nameOf(state.accounts, x.account), nameOf(state.methods, x.method), x.note || '']));
-    (m.repayments || []).slice().sort(bydate).forEach(r =>
-      rows.push([k, r.date, r.adjust ? 'family-adjust' : 'family-received',
-        nameOf(state.parties, r.party, 'Family'), r.amount, nameOf(state.accounts, r.account), '', r.note || '']));
+        x.amount, acct(x.account), '', nameOf(state.methods, x.method), x.note || '']));
+    (m.repayments || []).forEach(r =>
+      out.push([k, r.date, r.adjust ? 'family-adjust' : 'family-received',
+        nameOf(state.parties, r.party, 'Family'), r.amount, acct(r.account), '', '', r.note || '']));
+    (m.transfers || []).forEach(t =>
+      out.push([k, t.date, 'transfer', 'Moved between accounts', t.amount, acct(t.from), acct(t.to), '', t.note || '']));
+    (m.settlements || []).forEach(t =>
+      out.push([k, t.date, 'card-settlement', 'Paid ' + nameOf(state.accounts, t.account, 'card'),
+        t.amount, acct(t.from), acct(t.account), '', '']));
+    (m.adjusts || []).forEach(a =>
+      out.push([k, a.date, 'balance-correction', 'Correct balance', a.amount, acct(a.account), '', '', a.note || 'set by hand']));
+    (m.splits || []).forEach(t =>
+      out.push([k, t.date, 'between-us', nameOf(state.people, t.from) + ' paid ' + nameOf(state.people, t.to),
+        t.amount, '', '', '', '']));
+    out.sort((a, b) => (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0));
+    out.forEach(r => rows.push(r));
   });
   const csv = rows.map(r => r.map(cell => {
     const s = String(cell == null ? '' : cell);
@@ -3359,6 +3776,7 @@ function mergeStates(local, remote) {
   const out = {
     v: SCHEMA,
     defaultIncome: newer.defaultIncome,
+    yearStart: newer.yearStart || older.yearStart || 1,
     lastBackup: newer.lastBackup || older.lastBackup,
     dismissed: Object.assign({}, older.dismissed || {}, newer.dismissed || {}),
     budgets: mergeConfig(local.budgets, remote.budgets, deleted, rT > lT),
@@ -3733,7 +4151,8 @@ function replanModal() {
   /* Whatever is already marked as a fixed cost IS this person's commitments
      as far as the app is concerned — better than asking them to retype rent. */
   const fromPlan = state.budgets.filter(b => b.fixed && !b.track)
-    .map(b => ({ name: b.name, amount: plannedFor(b, viewMonth) }));
+    // a bill every few months counts at its monthly share, which is what the plan has to set aside
+    .map(b => ({ name: b.name, amount: Math.round(amortized(b, viewMonth)) }));
   rp = {
     income: st.income || state.defaultIncome || '',
     household: st.household || 1,
@@ -3821,19 +4240,21 @@ function wireReplanForm() {
 /* ---------------- the draft, and what it would cost ---------------- */
 
 function replanPreview() {
-  const anchor = monthKeyOf(new Date());
+  // like every plan change in Setup, the new plan runs from the month on screen on
+  const key = viewMonth;
   const draft = suggestBudgets({
     income: parseFloat(rp.income) || 0,
     household: rp.household, city: rp.city,
     commitments: rp.commitments.map(c => ({ name: c.name, amount: parseFloat(c.amount) || 0 }))
-  }, anchor);
+  }, key);
 
   const newIds = {};
   draft.budgets.forEach(b => { newIds[b.id] = true; });
 
   const added = draft.budgets.filter(b => !b.track && !budgetById(b.id));
-  const leaving = state.budgets.filter(b => !b.track && !newIds[b.id])
-    .map(b => ({ budget: b, items: expensesInCat(b.id) }));
+  // earlier months keep their categories, so only spending from this month on needs a new home
+  const leaving = budgetsIn(key).filter(b => !b.track && !newIds[b.id])
+    .map(b => ({ budget: b, items: expensesInCat(b.id).filter(x => x.date >= key) }));
   const withHistory = leaving.filter(l => l.items.length);
   const entries = withHistory.reduce((t, l) => t + l.items.length, 0);
   const spent = withHistory.reduce((t, l) =>
@@ -3858,7 +4279,8 @@ function replanPreview() {
         '</strong> not in the new plan, and ' + entries +
         (entries === 1 ? ' expense is' : ' expenses are') + ' filed under ' +
         (withHistory.length === 1 ? 'it' : 'them') + ' — ' + fmt(spent) + ' of history.</p>' +
-        '<p>Nothing will be deleted. They are kept with no budget, and the next screen ' +
+        '<p>Nothing will be deleted. Earlier months keep them as they were; from ' +
+        esc(monthLabel(key, true)) + ' on they have no budget, and the next screen ' +
         'lets you move those expenses into the new categories.</p>' +
         '<p class="rp-leaving">' + withHistory.map(l =>
           esc(l.budget.name) + ' <i>(' + l.items.length + ')</i>').join(' · ') + '</p></div>'
@@ -3870,7 +4292,8 @@ function replanPreview() {
     '<div class="section-head sub"><h2>The new plan</h2></div>' +
     '<div class="stat-lines">' + draft.budgets.filter(b => !b.track).map(b =>
       line(b.name, fmt(b.amount))).join('') + '</div>' +
-    '<p class="hint">Amounts can be edited in Setup afterwards, one by one.</p>';
+    '<p class="hint">The new plan applies from ' + esc(monthLabel(key, true)) + ' on; earlier months keep ' +
+      'theirs. Amounts can be edited in Setup afterwards, one by one.</p>';
 
   openModal({
     title: 'Here is the draft',
@@ -3878,26 +4301,40 @@ function replanPreview() {
     actions: [
       { label: 'Back', onClick: () => { setTimeout(replanModal, 0); } },
       { label: 'Use this plan', kind: 'btn-primary', onClick: () => {
-          applyReplan(draft, withHistory);
+          applyReplan(draft, leaving, key);
         } }
     ]
   });
 }
 
-function applyReplan(draft, withHistory) {
-  /* A category that still holds spending is kept rather than removed, so no
-     entry is ever left pointing at nothing. It loses its budget and its fixed
-     flag, which is what "not in the plan any more" actually means. */
-  const kept = withHistory.map(l => {
-    const b = l.budget;
-    b.amount = 0;
-    b.fixed = false;
-    return b;
+function applyReplan(draft, leaving, key) {
+  /* The new plan runs from `key` on; every earlier month keeps the plan it had.
+     Categories in both plans take their new amount from `key`; new ones start
+     at `key`; dropped ones stop the month before. No entry is ever left
+     pointing at nothing: a dropped category that only began at `key` and
+     holds spending is kept with no budget. */
+  draft.budgets.filter(b => !b.track).forEach(d => {
+    const b = budgetById(d.id);
+    if (!b) { d.from = key; state.budgets.push(d); return; }
+    // the draft is all monthly; a bill every few months keeps its own cycle and amount (edit it in Setup)
+    if ((b.everyMonths || 1) > 1) return;
+    if (b.until && b.until < key) {            // back after a gap: nothing planned in between
+      setAmountFrom(b, monthShift(b.until, 1), 0);
+      delete b.until;
+    }
+    if (b.from && b.from > key) b.from = key;
+    if (amountIn(b, key) !== d.amount) setAmountFrom(b, key, d.amount);
+    b.everyMonths = d.everyMonths; b.anchor = d.anchor; b.fixed = d.fixed;
   });
-
-  state.budgets = draft.budgets.filter(b => !b.track)
-    .concat(kept)
-    .concat([trackingBucket(monthKeyOf(new Date()))]);
+  leaving.forEach(l => {
+    const b = l.budget;
+    if (!b.from || b.from < key) { b.until = monthShift(key, -1); return; }
+    if (l.items.length) { setAmountFrom(b, key, 0); b.fixed = false; return; }
+    tombstone(b.id);                           // or the next sync hands it straight back
+    state.budgets = state.budgets.filter(x => x.id !== b.id);
+  });
+  if (!state.budgets.some(b => b.track)) state.budgets.push(trackingBucket(key));
+  const withHistory = leaving.filter(l => l.items.length);
 
   state.setup = Object.assign(state.setup || {}, {
     income: parseFloat(rp.income) || 0,
@@ -3911,14 +4348,14 @@ function applyReplan(draft, withHistory) {
   save();
   renderAll();
 
-  if (withHistory.length) setTimeout(() => recategoriseModal(withHistory), 60);
+  if (withHistory.length) setTimeout(() => recategoriseModal(withHistory, key), 60);
   else toast('New plan saved');
 }
 
 /* ---------------- moving the history across ---------------- */
 
-function recategoriseModal(groups) {
-  const targets = state.budgets.filter(b => !groups.some(g => g.budget.id === b.id));
+function recategoriseModal(groups, key) {
+  const targets = budgetsIn(key).filter(b => !b.track).filter(b => !groups.some(g => g.budget.id === b.id));
 
   const body =
     '<p>These expenses are filed under categories the new plan does not have. ' +
@@ -3962,10 +4399,12 @@ function recategoriseModal(groups) {
           });
           if (!moved) { toast('Nothing selected'); return true; }
 
-          /* a category with nothing left in it has no reason to exist —
-             tombstoned, so the delete survives a sync */
+          /* a category with nothing left in it, and no earlier month that
+             planned it, has no reason to exist — tombstoned, so the delete
+             survives a sync */
           emptied.forEach(id => {
-            if (expensesInCat(id).length) return;
+            const b = budgetById(id);
+            if (!b || !b.from || b.from < key || expensesInCat(id).length) return;
             tombstone(id);
             state.budgets = state.budgets.filter(b => b.id !== id);
           });
@@ -4190,19 +4629,21 @@ function reviewModal(key) {
     actions: [
       { label: 'Close' },
       r.advice.length ? { label: 'Update budgets', kind: 'btn-primary', onClick: () => {
+          // from the month after this one, never into the past: earlier months keep the plan they had
+          const cur = monthKeyOf(new Date()), from = monthShift(key, 1) > cur ? monthShift(key, 1) : cur;
           let n = 0;
           $$('[data-adv]').forEach(box => {
             if (!box.checked) return;
             const a = r.advice[+box.dataset.adv];
             const b = budgetById(a.cat.id);
             if (!b) return;
-            b.amount = a.to;
+            setAmountFrom(b, from, a.to);
             n++;
           });
           if (!n) { toast('Nothing selected'); return false; }
           save();
           renderAll();
-          toast(n === 1 ? 'One budget updated' : n + ' budgets updated');
+          toast((n === 1 ? 'One budget updated' : n + ' budgets updated') + ' from ' + monthLabel(from, true));
         } } : null
     ]
   });
@@ -4698,6 +5139,177 @@ function wizFinish() {
   toast('All set — add your first expense');
 }
 
+/* ------------------------------------------------------------
+   The assistant's only way to change anything — and only ever called from
+   an approval card the user has tapped. Same rules as the screens: closed
+   months are refused, every entry carries a ts for sync, deletes leave a
+   tombstone. Each call checks the whole batch first and saves nothing unless
+   all of it is valid, so a half-applied bill can never happen.
+   ------------------------------------------------------------ */
+const isRealDate = s => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(s))) return false;
+  const p = s.split('-'), d = new Date(+p[0], +p[1] - 1, +p[2]);
+  return d.getFullYear() === +p[0] && d.getMonth() === +p[1] - 1 && d.getDate() === +p[2];
+};
+const money2 = v => Math.round(Number(v) * 100) / 100;
+const openMonth = date => !readMonth(monthKeyFromDateStr(date)).closed;
+
+function checkEntry(r, need) {
+  if (!(Number(r.amount) > 0) || !isFinite(r.amount)) return 'enter an amount above zero';
+  if (!isRealDate(r.date)) return 'pick a valid date';
+  if (!openMonth(r.date)) return monthLabel(monthKeyFromDateStr(r.date), true) + ' is closed';
+  for (let i = 0; i < need.length; i++) {
+    const n = need[i];
+    if (n === 'cat' && r.type !== 'reimb' && !budgetById(r.cat)) return 'pick a category';
+    if (n === 'party' && !byId(state.parties, r.party)) return 'pick a family member';
+    if (n === 'account' && !accountById(r.account)) return 'pick an account';
+    if (n === 'method' && r.method && !byId(state.methods, r.method)) return 'pick a payment method';
+    if (n === 'from' && !accountById(r.from)) return 'pick the account it left';
+    if (n === 'to' && !accountById(r.to)) return 'pick the account it went to';
+  }
+  if (need.indexOf('from') > -1 && r.from === r.to) return 'pick two different accounts';
+  return null;
+}
+function writeDone(n) { save(); renderAllLight(); return { ok: true, saved: n }; }
+function writeErrors(list, need) {
+  const errors = [];
+  list.forEach((r, i) => {
+    const e = r.type === 'reimb' ? checkEntry(r, ['party', 'account', 'method']) : checkEntry(r, need);
+    if (e) errors.push({ row: i, error: e });
+  });
+  return errors;
+}
+function expenseRecord(r, id, by) {
+  const fam = r.type === 'reimb';
+  return {
+    id: id || uid(), type: fam ? 'reimb' : 'personal',
+    cat: fam ? null : r.cat, party: fam ? r.party : null,
+    amount: money2(r.amount), date: r.date, note: String(r.note || '').trim().slice(0, 80),
+    account: r.account, method: r.method || '', by: by || state.me, ts: Date.now()
+  };
+}
+
+window.BPWrite = {
+  addExpenses(list) {
+    const errors = writeErrors(list, ['cat', 'account', 'method']);
+    if (errors.length) return { ok: false, errors: errors };
+    list.forEach(r => month(monthKeyFromDateStr(r.date)).expenses.push(expenseRecord(r)));
+    return writeDone(list.length);
+  },
+  addIncome(list) {
+    const errors = writeErrors(list, ['account']);
+    if (errors.length) return { ok: false, errors: errors };
+    list.forEach(r => month(monthKeyFromDateStr(r.date)).income.push({
+      id: uid(), amount: money2(r.amount), source: String(r.source || 'Income').trim().slice(0, 40),
+      account: r.account, date: r.date, ts: Date.now() }));
+    return writeDone(list.length);
+  },
+  addTransfers(list) {
+    const errors = writeErrors(list, ['from', 'to']);
+    if (errors.length) return { ok: false, errors: errors };
+    list.forEach(r => month(monthKeyFromDateStr(r.date)).transfers.push({
+      id: uid(), from: r.from, to: r.to, amount: money2(r.amount), date: r.date,
+      note: String(r.note || '').trim().slice(0, 40), ts: Date.now() }));
+    return writeDone(list.length);
+  },
+  addRepayments(list) {
+    const errors = writeErrors(list, ['party', 'account']);
+    if (errors.length) return { ok: false, errors: errors };
+    list.forEach(r => month(monthKeyFromDateStr(r.date)).repayments.push({
+      id: uid(), party: r.party, amount: money2(r.amount), date: r.date, account: r.account,
+      note: String(r.note || '').trim().slice(0, 60), ts: Date.now() }));
+    return writeDone(list.length);
+  },
+  /* changes: the full new values for one expense, which may move it to another month */
+  editExpense(id, r) {
+    const found = findExpense(id);
+    if (!found) return { ok: false, errors: [{ row: 0, error: 'that entry no longer exists' }] };
+    if (state.months[found.key].closed) return { ok: false, errors: [{ row: 0, error: monthLabel(found.key, true) + ' is closed' }] };
+    const errors = writeErrors([r], ['cat', 'account', 'method']);
+    if (errors.length) return { ok: false, errors: errors };
+    const rec = expenseRecord(r, id, found.exp.by);
+    state.months[found.key].expenses = state.months[found.key].expenses.filter(x => x.id !== id);
+    month(monthKeyFromDateStr(rec.date)).expenses.push(rec);
+    return writeDone(1);
+  },
+  /* new amounts (or repeat intervals) for categories, or new categories. The
+     live plan only: a closed month keeps the snapshot it was closed with. */
+  setBudgets(list) {
+    const taken = {};
+    const cur = monthKeyOf(new Date());
+    budgetsIn(cur).forEach(b => { taken[normName(b.name)] = true; });   // a category removed earlier may be added again
+    const errors = [];
+    list.forEach((r, i) => {
+      const b = r.id ? budgetById(r.id) : null;
+      const amt = Number(r.amount), every = parseInt(r.every, 10) || 1;
+      const e = r.id && !b ? 'that category no longer exists'
+        : (r.amount === '' || r.amount == null || !isFinite(amt) || amt < 0) ? 'enter a budget of 0 or more'
+        : b && b.track && amt > 0 ? b.name + ' is tracking-only — it has no budget on purpose'
+        : every < 1 || every > 12 ? 'repeat every 1 to 12 months'
+        : !b && !String(r.name || '').trim() ? 'give the new category a name'
+        : !b && taken[normName(r.name)] ? 'a category called ' + String(r.name).trim() + ' already exists'
+        : null;
+      if (e) errors.push({ row: i, error: e });
+      if (!b && r.name) taken[normName(r.name)] = true;     // two new rows with one name
+    });
+    if (errors.length) return { ok: false, errors: errors };
+    list.forEach(r => {
+      const b = r.id ? budgetById(r.id) : null;
+      const every = parseInt(r.every, 10) || 1;
+      if (b) { if (money2(r.amount) !== amountIn(b, cur)) setAmountFrom(b, cur, money2(r.amount)); b.everyMonths = every; }
+      else state.budgets.push({ id: uid(), name: String(r.name).trim().slice(0, 34), amount: money2(r.amount),
+                                everyMonths: every, anchor: cur, fixed: false, track: false, from: cur });
+    });
+    save(); renderAll();
+    return { ok: true, saved: list.length };
+  },
+  deleteExpenses(ids) {
+    const errors = [];
+    const found = ids.map((id, i) => {
+      const f = findExpense(id);
+      if (!f) errors.push({ row: i, error: 'that entry no longer exists' });
+      else if (state.months[f.key].closed) errors.push({ row: i, error: monthLabel(f.key, true) + ' is closed' });
+      return f;
+    });
+    if (errors.length) return { ok: false, errors: errors };
+    found.forEach(f => {
+      tombstone(f.exp.id);
+      state.months[f.key].expenses = state.months[f.key].expenses.filter(x => x.id !== f.exp.id);
+    });
+    const res = writeDone(ids.length);
+    const gone = found.map(f => f.exp);
+    toastUndo(gone.length === 1 ? 'Expense deleted' : gone.length + ' expenses deleted', () => restoreEntries('expenses', gone));
+    return res;
+  }
+};
+
+/* The assistant (agent.js) reads through this and nothing else. Every figure it
+   quotes comes from the same functions the screens use, so the two can never
+   disagree. Read-only: changes go through BPWrite above, behind an approval card. */
+window.BPData = {
+  state: () => state,              // a getter — sync and restore replace the object
+  findTwin: findTwin,
+  computeMonth: computeMonth,
+  monthMoney: monthMoney,
+  accountBalances: accountBalances,
+  familyLedger: familyLedger,
+  daysLeftIn: daysLeftIn,
+  monthAmortizedTotal: monthAmortizedTotal,
+  nextDue: nextDue,
+  activeIn: activeIn,
+  amountIn: amountIn,
+  nameOf: nameOf,
+  monthKeyOf: monthKeyOf,
+  todayStr: todayStr,
+  monthLabel: monthLabel,
+  monthShift: monthShift,
+  dayLabel: dayLabel,
+  fmt: fmt,
+  esc: esc,
+  toast: toast,
+  goSetup: () => switchView('setup')
+};
+
 /* ============================================================
    NAV + BOOT
    ============================================================ */
@@ -4722,6 +5334,7 @@ function switchView(name, dir) {
   const changed = name !== currentView;
   const step = typeof dir === 'number' ? dir : (VIEWS.indexOf(name) - VIEWS.indexOf(currentView));
   currentView = name;
+  document.body.dataset.view = name;        // lets the Ask button step aside on Add
 
   $$('.view').forEach(v => { v.hidden = v.id !== 'view-' + name; });
   $$('.tab, .snav').forEach(t => t.classList.toggle('active', t.dataset.view === name));
@@ -4808,7 +5421,7 @@ function scrollEdge(el) {
     bottom: el.scrollTop + el.clientHeight >= el.scrollHeight - 1
   };
 }
-const navBlocked = () => !$('#modal').hidden || wizOpen();
+const navBlocked = () => !$('#modal').hidden || wizOpen() || document.body.classList.contains('ai-open');
 
 /* Something nested inside the section may have its own vertical scroll. It keeps
    the wheel only while it still has somewhere to go — and only if it genuinely
@@ -4874,7 +5487,7 @@ function scrollsSideways(el) {
 let sw = null;
 document.addEventListener('touchstart', e => {
   if (navBlocked() || e.touches.length !== 1) { sw = null; return; }
-  if (e.target.closest && e.target.closest('#railBars')) { sw = null; return; }
+  if (e.target.closest && e.target.closest('#railBars, #aiFab')) { sw = null; return; }   // dragging Ask is not a swipe
   if (e.target instanceof Element && scrollsSideways(e.target)) { sw = null; return; }
   const t = e.touches[0];
   sw = { x: t.clientX, y: t.clientY };
@@ -4902,6 +5515,11 @@ renderPickers();
    categories, no month. Ask, before the empty screens can confuse anybody. */
 if (!state.setup.done) startWizard();
 $('#sideFoot').textContent = 'Saved on this device. Back up from Setup.';
+
+/* a home-screen shortcut opens straight onto a section (?view=add); agent.js
+   handles ?ask and ?share, and tidies the address afterwards */
+const launchView = new URLSearchParams(location.search).get('view');
+if (launchView && VIEWS.indexOf(launchView) > -1) switchView(launchView);
 
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) return;

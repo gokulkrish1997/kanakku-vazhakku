@@ -11,7 +11,8 @@ that is the app.
 
 ```
 index.html     markup for all five sections
-app.js         the whole application (~4,000 lines)
+app.js         the whole application (~5,500 lines)
+agent.js       optional assistant: Claude with the user's own API key
 styles.css     Console design system
 charts.js      inline SVG charts, no library
 drive.js       optional Google Drive sync
@@ -32,6 +33,18 @@ change would make a month start from zero, the change is wrong.
 **Ask before adding functionality.** The author's standing instruction: new charts,
 tables or features get confirmed before they are built. Fixing what exists does not
 need permission; inventing does.
+
+**A budget plan belongs to a month.** A category may start (`from`) and stop
+(`until`), and its amount may change from a month on (`amounts`). Read budgets
+through `budgetsIn`, `amountIn` and `plannedFor`, and change them with
+`setAmountFrom` — never assign `b.amount` for a live plan, or every earlier
+month changes with it. Repeat cycles (`everyMonths`) are not per month: leave
+them alone when applying a plan wholesale.
+
+**The assistant proposes, the user approves.** It reads through `window.BPData`
+and can only change anything through `window.BPWrite`, called from an approval
+card. Its key lives under `kv.ai`, outside the app state, so sync, backup and
+CSV never carry it.
 
 **Ids are derived from names** (`slugId`), never random. Two devices that both
 start fresh and then sync have to agree that their "Groceries" is the same

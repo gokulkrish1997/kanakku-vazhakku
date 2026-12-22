@@ -246,6 +246,9 @@ input { font: inherit; }
   position: relative; display: flex; justify-content: space-between; margin-top: 9px;
   font-family: var(--fig); font-size: .62rem; color: var(--text-dim); min-height: 1em;
 }
+.rail-axis > span { position: absolute; top: 0; transform: translateX(-50%); }
+.rail-axis > span.first { left: 0 !important; transform: none; }
+.rail-axis > span.last { left: auto !important; right: 0; transform: none; }
 .rail-axis .today-mark {
   position: absolute; top: 0; transform: translateX(-50%);
   color: var(--accent); font-weight: 700; letter-spacing: .08em;
@@ -467,8 +470,6 @@ input[type="date"], input[type="month"] { color-scheme: dark; }
   max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .chip.suggest em { font-style: normal; font-family: var(--fig); font-size: .67rem; color: var(--text-dim); font-weight: 600; }
-.hint.filled-note { color: var(--accent); margin-top: -7px; }
-.hint.filled-note[hidden] { display: none; }
 
 .seg { display: flex; background: var(--raise); border-radius: var(--r-ctl); padding: 3px; gap: 3px; }
 .seg-btn {
@@ -635,6 +636,264 @@ input[type="date"], input[type="month"] { color-scheme: dark; }
   box-shadow: var(--lift); max-width: 90vw; text-align: center;
 }
 .toast[hidden] { display: none; }
+.toast:has(.toast-undo) { display: flex; align-items: center; gap: 14px; padding: 6px 6px 6px 16px; }
+.toast-undo {
+  border: none; background: none; color: var(--accent); font-weight: 750; font-size: .83rem;
+  letter-spacing: .04em; padding: 9px 12px; border-radius: 6px; text-transform: uppercase;
+}
+.toast-undo:active { background: var(--accent-soft); }
+
+/* ============================================================
+   INSIGHTS → YEAR
+   The grid is a real table (so it reads as one to a screen reader). Status
+   is carried by shape as well as colour: an empty ring is under budget, a
+   half dot is near, a full dot is over — red and grey alone are too close
+   for red-green colour blindness.
+   ============================================================ */
+.ins-mode { max-width: 280px; margin: 0 0 14px; }
+.year-grid { overflow-x: auto; }
+.ygrid { width: 100%; border-collapse: collapse; table-layout: fixed; color: var(--text); font-size: .76rem; }
+.ygrid th, .ygrid td { padding: 0; text-align: center; height: 30px; }
+.ygrid thead th { font-family: var(--fig); font-size: .62rem; font-weight: 600; color: var(--text-dim); height: 22px; }
+.ygrid .yname {
+  width: 31%; text-align: left; font-weight: 600; padding-right: 6px;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.ygrid .ytot {
+  width: 16%; text-align: right; font-family: var(--fig); font-variant-numeric: tabular-nums;
+  font-size: .7rem; color: var(--text-dim); white-space: nowrap; letter-spacing: -.02em;
+}
+.ygrid thead .ytot { font-family: inherit; font-size: .58rem; letter-spacing: .1em; text-transform: uppercase; }
+.ygrid tbody tr + tr th, .ygrid tbody tr + tr td { border-top: 1px solid var(--rule-soft); }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+
+/* a dot is a 10px mark in a hit target the full height of the row */
+.ygrid button.yc {
+  border: none; background: none; padding: 0; width: 100%; height: 30px; display: grid; place-items: center; cursor: pointer;
+}
+.ygrid button.yc:disabled { cursor: default; }
+.ygrid button.yc::before, .ylegend i.yc { content: ""; display: block; width: 10px; height: 10px; border-radius: 50%; box-sizing: border-box; }
+.yc.under::before, .ylegend .yc.under { border: 1.5px solid var(--text-dim); }
+.yc.near::before, .ylegend .yc.near { border: 1.5px solid var(--warn); background: linear-gradient(90deg, var(--warn) 50%, transparent 50%); }
+.yc.over::before, .ylegend .yc.over { background: var(--danger); }
+/* (prefixed with .ygrid so they out-rank the base dot size above) */
+.ygrid .yc.none::before, .ylegend .yc.none { width: 8px; height: 2px; border-radius: 1px; background: var(--axis); }
+.ygrid .yc.fut::before, .ylegend .yc.fut { width: 3px; height: 3px; background: var(--axis); }
+.ygrid button.yc:not(:disabled):hover::before { transform: scale(1.3); }
+.ylegend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 12px 0 0; font-size: .7rem; color: var(--text-dim); }
+.ylegend span { display: inline-flex; align-items: center; gap: 6px; }
+
+/* ============================================================
+   ASSISTANT
+   A copper pill that floats above the tab bar, and a sheet that rises over
+   the app. Same rules as everything else: tone not borders, copper only
+   where you can act, figures in the mono face.
+   ============================================================ */
+.ai-fab {
+  position: fixed; right: 16px; bottom: calc(70px + var(--safe-b)); z-index: 40;
+  display: inline-flex; align-items: center; gap: 8px;
+  height: 44px; padding: 0 16px 0 13px; border: none; border-radius: 22px;
+  background: var(--accent); color: var(--on-accent);
+  font-size: .8rem; font-weight: 700; letter-spacing: .04em;
+  box-shadow: var(--lift);
+}
+.ai-fab:active { background: var(--accent-ink); }
+/* three bars, the brand mark in miniature */
+.ai-fab-mark {
+  width: 14px; height: 14px; display: block;
+  background:
+    linear-gradient(currentColor 0 0) 0 100% / 3px 55% no-repeat,
+    linear-gradient(currentColor 0 0) 5.5px 100% / 3px 100% no-repeat,
+    linear-gradient(currentColor 0 0) 11px 100% / 3px 35% no-repeat;
+}
+.ai-fab.offline { background: var(--raise); color: var(--text-dim); box-shadow: none; }
+/* it can be dragged anywhere, so it must own the gesture outright */
+.ai-fab { touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; }
+.ai-fab.dragging { cursor: grabbing; transform: scale(1.06); transition: transform .12s; }
+body.ai-open .ai-fab { display: none; }
+/* room to scroll the last row clear of the button */
+.pad { height: 76px; }
+
+.ai-backdrop { position: fixed; inset: 0; background: rgba(3, 5, 6, .68); z-index: 44; }
+.ai-panel {
+  position: fixed; inset: 0; z-index: 45;
+  display: flex; flex-direction: column;
+  background: var(--ground); padding-top: var(--safe-t);
+  animation: sheetUp .34s var(--ease) both;
+}
+.ai-head {
+  display: flex; align-items: center; gap: 8px; flex-shrink: 0;
+  padding: 12px 8px 12px 16px; background: var(--panel); border-bottom: 1px solid var(--line);
+}
+.ai-head-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ai-head h2 { font-size: 1.02rem; }
+.ai-sub { font-size: .7rem; color: var(--text-dim); }
+.ai-head-btn {
+  border: none; background: var(--raise); color: var(--text-dim);
+  border-radius: var(--r-ctl); padding: 8px 11px; font-size: .66rem; font-weight: 700;
+  letter-spacing: .08em; text-transform: uppercase;
+}
+.ai-head-btn:active { color: var(--accent); }
+
+.ai-log {
+  flex: 1; overflow-y: auto; padding: 16px; overscroll-behavior: contain;
+  display: flex; flex-direction: column; gap: 12px;
+}
+.ai-msg { max-width: 92%; font-size: .88rem; line-height: 1.55; overflow-wrap: anywhere; }
+.ai-msg.user {
+  align-self: flex-end; background: var(--raise); color: var(--text);
+  padding: 9px 13px; border-radius: 12px 12px 3px 12px; white-space: pre-wrap;
+}
+.ai-msg.bot { align-self: stretch; max-width: 100%; background: var(--panel); padding: 12px 14px; border-radius: var(--radius); }
+.ai-msg.bot p { margin: 0 0 8px; }
+.ai-msg.bot p:last-child, .ai-msg.bot ul:last-child, .ai-msg.bot .ai-table:last-child { margin-bottom: 0; }
+.ai-msg.bot ul { margin: 0 0 8px; padding-left: 18px; }
+.ai-msg.bot li { margin: 2px 0; }
+.ai-msg.bot li::marker { color: var(--accent); }
+.ai-msg.bot strong { font-weight: 650; }
+.ai-msg.bot .ai-h { font-weight: 700; margin: 4px 0 6px; }
+.ai-msg.bot code { font-family: var(--fig); font-size: .82em; background: var(--raise); padding: 1px 5px; border-radius: 4px; }
+/* any figure the model writes lines up like the rest of the app */
+.ai-fig { font-family: var(--fig); font-variant-numeric: tabular-nums; letter-spacing: -.02em; white-space: nowrap; }
+.ai-table { overflow-x: auto; margin: 0 0 8px; }
+.ai-table table { border-collapse: collapse; width: 100%; font-size: .8rem; color: var(--text); }
+.ai-table th {
+  text-align: left; padding: 0 8px 6px; border-bottom: 1px solid var(--line);
+  font-size: .62rem; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--text-dim);
+}
+.ai-table td { padding: 7px 8px; border-bottom: 1px solid var(--rule-soft); color: inherit; }
+.ai-table th:first-child, .ai-table td:first-child { padding-left: 0; }
+.ai-table td.num, .ai-table th.num { text-align: right; }
+
+/* what it looked at — so an answer can be trusted, or questioned */
+.ai-trace { align-self: flex-start; display: flex; flex-wrap: wrap; gap: 5px; margin: -4px 0 -2px; }
+.ai-trace span {
+  font-size: .64rem; color: var(--text-dim); background: var(--panel);
+  padding: 3px 8px; border-radius: 10px; font-weight: 600;
+}
+.ai-status { align-self: flex-start; font-size: .74rem; color: var(--text-dim); display: flex; align-items: center; gap: 8px; }
+.ai-status::before {
+  content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
+  animation: aiPulse 1s ease-in-out infinite alternate;
+}
+@keyframes aiPulse { from { opacity: .25; } }
+/* what an answer cost — quiet, under the reply */
+.ai-cost { align-self: flex-start; font-family: var(--fig); font-size: .66rem; color: var(--text-dim); margin: -6px 0 0 2px; letter-spacing: -.01em; }
+.ai-spend b { color: var(--text); font-weight: 600; }
+.ai-note { align-self: stretch; font-size: .78rem; color: var(--text-dim); background: var(--panel); padding: 11px 13px; border-radius: var(--radius); }
+.ai-note.err { color: var(--danger); }
+.ai-note .link-inline { margin-left: 4px; }
+
+.ai-empty { margin: auto 0; display: flex; flex-direction: column; gap: 14px; padding: 10px 0; }
+.ai-empty h3 { font-size: 1.15rem; font-weight: 600; }
+.ai-empty p { margin: 0; font-size: .82rem; color: var(--text-dim); }
+.ai-sugg { display: flex; flex-direction: column; gap: 7px; }
+.ai-sugg button {
+  border: none; background: var(--panel); color: var(--text); text-align: left;
+  border-radius: var(--r-ctl); padding: 12px 14px; font-size: .84rem; font-weight: 550;
+}
+.ai-sugg button:active { color: var(--accent); }
+
+/* ---------- approval cards: nothing is saved until Approve ---------- */
+.ai-card {
+  align-self: stretch; background: var(--panel); border-radius: var(--radius);
+  padding: 12px; box-shadow: inset 2px 0 0 var(--accent);
+}
+.ai-card-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin-bottom: 2px; }
+.ai-card-head b { font-size: .88rem; font-weight: 650; }
+.ai-card-head span { font-family: var(--fig); font-variant-numeric: tabular-nums; font-size: .86rem; font-weight: 600; white-space: nowrap; }
+.ai-card-sub { font-size: .72rem; color: var(--text-dim); margin: 0 0 4px; }
+.ai-row {
+  display: grid; grid-template-columns: 24px 1fr 1fr; gap: 6px; align-items: center;
+  background: var(--raise); border-radius: var(--r-ctl); padding: 8px 8px 8px 6px; margin-top: 8px;
+}
+.ai-row .tick { grid-row: 1 / span 6; align-self: start; padding-top: 9px; display: flex; justify-content: center; }
+.ai-row .tick input { width: 18px; height: 18px; accent-color: var(--accent); margin: 0; }
+.ai-row .span2 { grid-column: span 2; }
+.ai-row input:not([type="checkbox"]), .ai-row select {
+  width: 100%; min-width: 0; min-height: 38px; padding: 7px 9px;
+  background: var(--panel); color: var(--text); border: 1px solid transparent;
+  border-radius: 6px; font: inherit; font-size: .8rem; -webkit-appearance: none; appearance: none;
+}
+.ai-row select { background-image: linear-gradient(45deg, transparent 50%, var(--text-dim) 50%), linear-gradient(-45deg, transparent 50%, var(--text-dim) 50%);
+  background-position: right 11px center, right 7px center; background-size: 4px 4px; background-repeat: no-repeat; padding-right: 20px; }
+.ai-row input:focus, .ai-row select:focus { outline: none; border-color: var(--accent); }
+.ai-row input[data-f="amount"] { font-family: var(--fig); font-variant-numeric: tabular-nums; font-weight: 600; }
+.ai-row input[type="date"] { color-scheme: dark; }
+.ai-row select.need { border-color: var(--warn); color: var(--warn); }
+.ai-row input.need { border-color: var(--warn); }
+.ai-row input.need::placeholder { color: var(--warn); }
+.ai-row select option, .ai-row select optgroup { color: var(--text); background: var(--panel); }
+.ai-row .was { grid-column: span 2; font-size: .72rem; color: var(--text-dim); }
+.ai-row .ro { grid-column: span 2; font-size: .82rem; }
+.ai-row .ro small { display: block; color: var(--text-dim); font-size: .7rem; }
+.ai-row.off { opacity: .4; }
+.ai-row.bad { box-shadow: inset 0 0 0 1px var(--danger); }
+.ai-row .row-err { grid-column: span 2; font-size: .72rem; color: var(--danger); }
+.ai-row .row-warn { grid-column: span 2; font-size: .72rem; color: var(--warn); }
+.ai-card-actions { display: flex; gap: 8px; margin-top: 12px; }
+.ai-card-actions button { flex: 1; min-height: 44px; padding: 10px; font-size: .86rem; }
+.ai-card.settled { box-shadow: none; padding: 10px 12px; }
+.ai-card .done-line { font-size: .82rem; color: var(--text-dim); }
+.ai-card .done-line b { color: var(--income); font-weight: 650; }
+.ai-card .done-line b.no { color: var(--text-dim); }
+
+/* ---------- suggestions over the text box: starters, then your past questions ---------- */
+.ai-sugrow {
+  display: flex; gap: 6px; overflow-x: auto; flex-shrink: 0;
+  padding: 9px 12px 0; background: var(--panel); border-top: 1px solid var(--line);
+}
+.ai-sugrow + .ai-attach { border-top: none; }
+.ai-sugrow button {
+  flex-shrink: 0; max-width: 78%; border: none; border-radius: var(--r-ctl);
+  background: var(--raise); color: var(--text); padding: 8px 12px; min-height: 36px;
+  font-size: .78rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.ai-sugrow button:active { color: var(--accent); }
+.ai-sugrow button.recent { font-weight: 500; color: var(--text-dim); }
+.ai-sugrow button.recent b { color: var(--text); font-weight: 650; }
+/* with the row showing, row and text box read as one block */
+.ai-sugrow:not([hidden]) ~ .ai-input { border-top: none; }
+
+/* ---------- attachments ---------- */
+.ai-attach { display: flex; gap: 6px; flex-wrap: wrap; padding: 8px 12px 0; background: var(--panel); flex-shrink: 0; }
+.ai-chip {
+  display: inline-flex; align-items: center; gap: 7px; max-width: 100%;
+  background: var(--raise); border-radius: var(--r-ctl); padding: 5px 5px 5px 6px; font-size: .74rem;
+}
+.ai-chip img { width: 30px; height: 30px; object-fit: cover; border-radius: 4px; display: block; }
+.ai-chip .fi { width: 30px; height: 30px; border-radius: 4px; background: var(--panel); display: grid; place-items: center;
+  font-size: .55rem; font-weight: 700; letter-spacing: .08em; color: var(--text-dim); }
+.ai-chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 150px; }
+.ai-chip button { border: none; background: none; color: var(--text-dim); width: 26px; height: 26px; font-size: 1rem; }
+.ai-msg.user .ai-files { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 6px; }
+.ai-msg.user .ai-files img { width: 64px; height: 64px; object-fit: cover; border-radius: 6px; display: block; }
+.ai-msg.user .ai-files .ai-chip { background: var(--panel); }
+.ai-clip {
+  width: 46px; height: 46px; flex-shrink: 0; border: none; border-radius: var(--r-ctl);
+  background: var(--raise); color: var(--text-dim); display: grid; place-items: center;
+}
+.ai-clip:active { color: var(--accent); }
+
+.ai-input {
+  display: flex; align-items: flex-end; gap: 8px; flex-shrink: 0;
+  padding: 10px 12px calc(10px + var(--safe-b)); background: var(--panel); border-top: 1px solid var(--line);
+}
+.ai-input textarea {
+  flex: 1; resize: none; min-height: 46px; max-height: 140px;
+  background: var(--raise); border: 1px solid transparent; color: var(--text);
+  border-radius: var(--r-ctl); padding: 12px 13px; font: inherit; font-size: .9rem; line-height: 1.35;
+}
+.ai-input textarea:focus { outline: none; border-color: var(--accent); }
+.ai-input textarea::placeholder { color: var(--text-dim); }
+.ai-send { min-height: 46px; padding: 0 16px; }
+.ai-send.stop { background: var(--raise); color: var(--text); }
+
+/* setup */
+.ai-key-state { display: flex; align-items: center; gap: 10px; font-size: .84rem; margin-bottom: 12px; }
+.ai-key-state code { font-family: var(--fig); color: var(--text-dim); }
+#aiBox .seg { margin-bottom: 10px; }
+#aiBox .form { margin-bottom: 10px; }
 
 /* ============ tablet ============ */
 @media (min-width: 660px) {
@@ -705,6 +964,17 @@ input[type="date"], input[type="month"] { color-scheme: dark; }
   .add-head { grid-row: 1; }
   .add-col { grid-row: 2; align-self: center; }
   .add-foot { grid-row: 3; align-self: end; }
+
+  /* on a laptop the assistant is a panel beside your data, not over it */
+  .ai-fab { right: 46px; bottom: 22px; }
+  .pad { height: 26px; }        /* sections stay one screen tall on a laptop */
+  .ai-panel {
+    inset: 0 0 0 auto; width: 420px; padding-top: 0;
+    border-left: 1px solid var(--line); box-shadow: var(--lift);
+    animation: aiSlide .34s var(--ease) both;
+  }
+  .ai-backdrop { background: rgba(3, 5, 6, .35); }
+  @keyframes aiSlide { from { transform: translateX(24px); opacity: 0; } }
 
   .modal-backdrop { align-items: center; }
   .modal { border-radius: 12px; max-width: 480px; padding: 24px; }

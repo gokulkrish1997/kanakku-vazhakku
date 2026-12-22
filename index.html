@@ -14,7 +14,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <link rel="stylesheet" href="styles.css">
 </head>
-<body>
+<body data-view="month">
 
 <div class="shell">
 
@@ -197,11 +197,9 @@
             <label class="field">
               <span>Note <em>(optional)</em></span>
               <input type="text" id="expNote" maxlength="80" placeholder="e.g. shop or what it was for"
-                     autocomplete="off" autocapitalize="sentences" list="noteList">
+                     autocomplete="off" autocapitalize="sentences">
             </label>
-            <datalist id="noteList"></datalist>
             <div class="suggest-row" id="noteSuggest" hidden></div>
-            <p class="hint filled-note" id="noteFilled" hidden></p>
           </div>
 
           <div class="add-foot form">
@@ -268,6 +266,10 @@
         <button class="nav-arrow" id="insNext" aria-label="Next month">›</button>
       </header>
       <div class="scroll">
+        <div class="seg ins-mode" id="insMode" role="tablist" aria-label="Insights for">
+          <button type="button" class="seg-btn active" data-mode="month">Month</button>
+          <button type="button" class="seg-btn" data-mode="year">Year</button>
+        </div>
         <div class="search-wrap">
           <input type="search" id="searchBox" placeholder="Search all expenses — note, category, person, amount" aria-label="Search expenses">
           <button class="link-btn" id="searchClear" hidden>Clear</button>
@@ -279,6 +281,39 @@
         </div>
 
         <div class="stat-strip" id="statStrip"></div>
+
+        <!-- the year: headline numbers, each month, each category against its budget -->
+        <div id="yearView" hidden>
+          <div class="stat-strip" id="yearStrip"></div>
+          <div class="grid">
+            <div class="col">
+              <figure class="chart-card">
+                <figcaption>
+                  <h2>Month by month</h2>
+                  <p class="chart-sub" id="yearTrendSub"><span class="swatch s-income"></span>Income
+                    <span class="swatch s-spent"></span>Spent</p>
+                </figcaption>
+                <div id="chartYearTrend" class="chart"></div>
+              </figure>
+              <figure class="chart-card">
+                <figcaption>
+                  <h2>Where it went</h2>
+                  <p class="chart-sub" id="yearCatsSub">This year, by category</p>
+                </figcaption>
+                <div id="chartYearCats" class="chart"></div>
+              </figure>
+            </div>
+            <div class="col">
+              <figure class="chart-card">
+                <figcaption>
+                  <h2>Against budget</h2>
+                  <p class="chart-sub" id="yearGridSub">Each category, month by month · tap a month to open it</p>
+                </figcaption>
+                <div id="yearGrid" class="year-grid"></div>
+              </figure>
+            </div>
+          </div>
+        </div>
 
         <div class="grid" id="insightsGrid">
           <div class="col">
@@ -387,7 +422,7 @@
         <div class="grid">
           <div class="col">
             <div class="section-head">
-              <h2>Budget plan</h2>
+              <h2 id="planHead">Budget plan</h2>
               <button class="link-btn" id="replanBtn">Plan for me</button>
               <button class="link-btn" id="addCatBtn">+ Category</button>
             </div>
@@ -401,6 +436,13 @@
               <span>Amount to pre-fill</span>
               <input type="number" id="defaultIncome" inputmode="decimal" step="1" min="0">
             </label>
+
+            <div class="section-head"><h2>Year view</h2></div>
+            <p class="hint">Which twelve months Insights → Year adds up.</p>
+            <div class="seg" id="yearStartSeg">
+              <button type="button" class="seg-btn" data-ys="1">Jan – Dec</button>
+              <button type="button" class="seg-btn" data-ys="4">Apr – Mar · financial year</button>
+            </div>
           </div>
 
           <div class="col">
@@ -440,6 +482,9 @@
             <div class="section-head"><h2>Google Drive sync</h2></div>
             <p class="hint">Optional, and the only way two devices stay in step on their own. It keeps <strong>one file in your own Google Drive</strong> and merges changes from both sides, so an expense added on your phone and one added on your laptop both survive. Once it is on, it syncs by itself.<br><br>Without it, moving data between devices means <strong>Backup</strong> here and <strong>Restore</strong> there, by hand.</p>
             <div id="driveBox"></div>
+
+            <div class="section-head"><h2>Assistant</h2></div>
+            <div id="aiBox"></div>
           </div>
         </div>
         <div class="pad"></div>
@@ -481,11 +526,44 @@
   </div>
 </div>
 
+<!-- ============ ASSISTANT ============ -->
+<button class="ai-fab" id="aiFab" aria-label="Ask about your budget" aria-controls="aiPanel">
+  <span class="ai-fab-mark" aria-hidden="true"></span>Ask
+</button>
+<div class="ai-backdrop" id="aiBackdrop" hidden></div>
+<aside class="ai-panel" id="aiPanel" role="dialog" aria-modal="true" aria-labelledby="aiTitle" hidden>
+  <header class="ai-head">
+    <div class="ai-head-text">
+      <h2 id="aiTitle">Ask</h2>
+      <span class="ai-sub" id="aiSub">About your budget and its data</span>
+    </div>
+    <button class="ai-head-btn" id="aiNew" type="button">New chat</button>
+    <button class="icon-btn" id="aiClose" type="button" aria-label="Close">×</button>
+  </header>
+  <div class="ai-log" id="aiLog" aria-live="polite"></div>
+  <div class="ai-sugrow" id="aiSug" hidden></div>
+  <div class="ai-attach" id="aiAttach" hidden></div>
+  <form class="ai-input" id="aiForm">
+    <button class="ai-clip" id="aiClip" type="button" aria-label="Attach a bill photo or statement">
+      <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="none" stroke="currentColor"
+        stroke-width="1.8" stroke-linecap="round" d="M20 11.5 12.2 19.3a5 5 0 0 1-7.1-7.1l8-8a3.4 3.4 0 0 1 4.8 4.8l-8 8a1.7 1.7 0 0 1-2.4-2.4l7.3-7.3"/></svg>
+    </button>
+    <textarea id="aiText" rows="1" maxlength="2000" placeholder="Ask, or attach a bill…"
+              aria-label="Your question"></textarea>
+    <button class="btn-primary ai-send" id="aiSend" type="submit">Send</button>
+  </form>
+  <!-- .csv is listed by extension as well as type: Android often hands CSVs over
+       as octet-stream, and a type-only filter hides them -->
+
+  <input type="file" id="aiFile" accept="image/*,application/pdf,.pdf,.csv,text/csv,text/plain,.txt" multiple hidden>
+</aside>
+
 <div class="toast" id="toast" hidden></div>
 <div class="tip" id="tip" hidden></div>
 
 <script src="charts.js"></script>
 <script src="drive.js"></script>
 <script src="app.js"></script>
+<script src="agent.js"></script>
 </body>
 </html>
