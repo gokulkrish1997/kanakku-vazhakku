@@ -5514,6 +5514,42 @@ renderPickers();
 /* An install that has never been set up has nothing to show — no accounts, no
    categories, no month. Ask, before the empty screens can confuse anybody. */
 if (!state.setup.done) startWizard();
+
+/* ------------------------------------------------------------
+   WHAT'S NEW — shown once, the first time an existing install opens a
+   new version. Kept on this device only (not synced): each device shows
+   it once. A fresh install goes through the wizard instead, so it is
+   marked as seen straight away. Change WHATS_NEW for the next update.
+   ------------------------------------------------------------ */
+const WHATS_NEW = '2026-12';
+const WN_KEY = 'kv.whatsnew';
+function whatsNew() {
+  let seen = '';
+  try { seen = localStorage.getItem(WN_KEY) || ''; localStorage.setItem(WN_KEY, WHATS_NEW); } catch (e) { return; }
+  if (!state.setup.done || seen === WHATS_NEW) return;
+  const li = (b, t) => '<li><b>' + b + '</b> ' + t + '</li>';
+  openModal({
+    title: 'What is new',
+    body:
+      '<ul class="wn-list">' +
+        li('Budget plan by month.', 'A change in Setup applies from the month on screen onward. Earlier months keep their plan.') +
+        li('Savings accounts.', 'Setup → Accounts → edit → Saving. It stays out of what you have to spend.') +
+        li('Card refunds.', 'Add the refund as income on the card. It cuts what you owe.') +
+        li('Fix any entry.', 'Tap a line in an account’s history to change or delete it. Deletes can be undone for a few seconds.') +
+        li('Year view.', 'Insights → Year shows twelve months and every category against its budget.') +
+        li('Fewer double entries.', 'It asks before adding the same amount, day and category twice.') +
+        li('Ask (optional).', 'Ask about your spending, or add entries from a bill photo. Needs your own Anthropic key in Setup → Assistant. Nothing is saved until you approve.') +
+      '</ul>' +
+      '<div class="section-head sub"><h2>Changed</h2></div>' +
+      '<ul class="wn-list">' +
+        li('Note suggestions', 'now fill only the note, never the category or account.') +
+        li('Plan for me and the month-end review', 'change budgets from now on, not past months.') +
+        li('Log fixed bills', 'remembers the account and method you used last time.') +
+      '</ul>',
+    actions: [{ label: 'Got it', kind: 'btn-primary' }]
+  });
+}
+whatsNew();
 $('#sideFoot').textContent = 'Saved on this device. Back up from Setup.';
 
 /* a home-screen shortcut opens straight onto a section (?view=add); agent.js

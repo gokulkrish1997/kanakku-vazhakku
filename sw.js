@@ -1,5 +1,5 @@
 /* Simple app-shell cache. Bump CACHE when you change any file below. */
-const CACHE = 'kv-v2';
+const CACHE = 'kv-v3';
 /* where something shared from another app waits for the page to pick it up —
    the page empties it straight away, so nothing shared is ever kept */
 const SHARE = 'kv-share';
@@ -21,7 +21,8 @@ const ASSETS = [
 self.addEventListener('install', e => {
   e.waitUntil(
     caches.open(CACHE)
-      .then(c => c.addAll(ASSETS))
+      // straight from the server: a copy the browser cached minutes ago would pin the old version
+      .then(c => c.addAll(ASSETS.map(u => new Request(u, { cache: 'reload' }))))
       .then(() => self.skipWaiting())
   );
 });
